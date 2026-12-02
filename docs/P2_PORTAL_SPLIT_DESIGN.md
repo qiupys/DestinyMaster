@@ -1,0 +1,272 @@
+# portal.js 拆分设计
+
+日期：2026-12-02。基线：提交 `026314a`（v148）。本文只定义边界与实施顺序，不包含代码改动。
+
+## 1. 现状证据
+
+`web/portal.js` 现在 5,524 行、184 个顶层函数。它是唯一页面入口，同时承担状态、路由、快照、表单、请求、SSE、归档、追问、9 组功能视图和个人中心。
+
+行级操作密度（包含该操作的行数，不是执行次数）：
+
+| 操作 | 行数 |
+|---|---:|
+| `innerHTML =` | 88 |
+| `fetch(` | 32 |
+| 事件绑定（`onclick` / `onchange` / `addEventListener` 等） | 146 |
+| `Core.` 对象模型调用 | 28 |
+| `requestGate.` 调用 | 44 |
+| `SafeMarkdown` | 4 |
+
+最大函数：`renderBazi` 325 行、`renderHuangli` 276 行、`renderMeihua` 255 行、`renderAstrology` 221 行、`paintProfile` 199 行、`streamToUrl` 172 行、`renderQimen` 132 行、`zwDetailHTML` 73 行、`zwBind` 73 行。
+
+现有分区可作为拆分起点：Board 投影 L32–352、舞台与重绘 L376–457、工具 L462–651、路由 L652–674、快照 L674–914、通用渲染 L914–949、弹层 L949–1001、出生/地点/双人/日期控件 L1001–1585、登录注册 L1586–1649、首页 L1650–1711、八字 L1712–2075、梅花 L2077–2331、塔罗 L2332–2473、占星 L2474–2694、黄历 L2695–2970、归档/追问/流式 L2971–3475、个人中心 L3477–4055、紫微 L4056–4778、合婚 L4779–4983、六爻 L4984–5133、奇门 L5134–5339、管理员 L5386–5524、启动 L5341–5385。
+
+## 2. 目标与不变量
+
+目标不是把 5,524 行平均切碎，而是建立四个不可穿越的边界：
+
+1. **状态边界**：Board/Reading 仍是唯一解读真相源；拆分不增加 DOM 状态源。
+2. **请求边界**：SSE、RequestGate、失败回滚仍各只有一个实现。
+3. **投影边界**：Board→只读 HTML 只由投影层负责；功能视图只渲染交互盘面。
+4. **装配边界**：`portal.js` 最终只剩启动、路由与页面编排。
+
+不变量：
+
+- 不改 `Reading.rk` / `data-rk` / dedupe key / Board 深冻结 / `storageVersion:2` 快照格式。
+- 不改 `requestGate` 的 scope、owner、账号 epoch 语义；不绕过 `completed` 完成门。
+- 不复制 `preserveOutputs`、`archiveRound`、`archiveBeforeRepaint`、`streamToUrl`、`currentPersons`、`followNote`。
+- 不改页面 URL、DOM id、CSS 类名；不引入 React/Vue/TypeScript/打包器。
+- 不顺手重写 HTML 快照、流式渲染合帧、功能注册表或后端接口。
+
+## 3. 最终文件与依赖
+
+文件放在 `web/portal/`，入口仍是 `web/portal.js`；功能模块放 `web/portal/features/`。全部为普通 `<script>`，按固定顺序同步加载，无 `defer`/`async`/动态 import。
+
+| 文件 | 职责 | 主要导出 |
+|---|---|---|
+| `portal/base.js` | 建命名空间、`S`、`pageEpoch`、DOM/转义/提示工具、功能渲染注册表 | `Portal.core` / `state` / `gate` / `ui` / `features` |
+| `portal/storage.js` | `CHART_CACHE`、`chartCacheGet/Set/Clear`、sessionStorage 键规则 | `Portal.storage` |
+| `portal/api.js` | 带账号与 owner 代次的 `profileRequest`（不吞旧响应）；其它功能 fetch 原样保留 | `Portal.api.profileRequest` |
+| `portal/stage.js` | `stageEl/dropStages`、`OUT_CACHE`、`preserveOutputs/clearOutCache` | `Portal.stage` |
+| `portal/board.js` | `putBoard`、唯一 `BOARD_VIEWS` registry、modal-free 通用/命盘/合婚/黄历投影 | `Portal.board.put/view/register` |
+| `portal/forms.js` | 出生、地点、双人、日期/农历控件模板与绑定 | `Portal.forms` |
+| `portal/reading.js` | `sessOf`、`currentPersons/setPartner`、`archiveRound/archiveBeforeRepaint`、`streamAI/streamToUrl`、追问 | `Portal.reading` |
+| `portal/snapshot.js` | 舞台快照保存/恢复、过期清理、`restoreOutputsOnly` | `Portal.snapshot` |
+| `portal/account.js` | 登录门禁、`loadProfileBirth/setProfile`、`authParam`、账号清理 | `Portal.account` |
+| `portal/home.js` | 首页渲染 | 注册 `home` |
+| `portal/features/bazi.js` | 八字页面、十神/神煞分析、命盘表单与提问 | 注册 `bazi` |
+| `portal/features/ziwei.js` | 紫微盘、宫位/运限、紫微缓存与快照适配 | 注册 `ziwei` |
+| `portal/features/meihua.js` / `tarot.js` / `liuyao.js` / `qimen.js` | 各自起卦/抽牌/起局视图 | 各自功能 |
+| `portal/features/huangli.js` | 个人黄历 + 双人择日子功能、`hlApplyMode` | 注册 `huangli` / `huangli_pair` |
+| `portal/features/astrology.js` | 占星本命盘 | 注册 `astrology` |
+| `portal/features/marriage.js` | 三组合婚视图包装与共享双人结果渲染 | 注册 3 个合婚路由 |
+| `portal/profile.js` | 个人中心、历史详情、记忆 | 注册 `profile` |
+| `portal/admin.js` | 管理员弹层与日志 | `Portal.admin.open` |
+| `portal.js` | 启动事件、hash 路由、页面编排；不再含功能渲染细节 | 启动 `Portal.boot` |
+
+依赖方向固定为：
+
+```text
+reading-core / request-gate / markdown（已有，不改）
+                    │
+           base ── storage ── api
+          /   \       \
+      stage   board   forms
+          \    /
+         reading
+            │
+        snapshot ── account
+            │         │
+            └── features / home / profile / admin
+                         │
+                     portal.js（最后加载，启动路由）
+```
+
+规则：
+
+- 上层可调用下层公开成员；下层不得引用上层功能函数。
+- 功能模块只注册渲染器与可选适配器，不实现对话生命周期。
+- 只有 `portal.js` 在全部模块加载完成后执行首次 `navigate` 与事件绑定。
+
+## 4. 关键耦合的处理
+
+### 4.1 Board 投影注册与视图闭包
+
+L32–352 的通用与命盘/合婚/黄历投影可先机械迁移，但**并非全部 Board 投影都是纯函数**：`meihua` 使用 `guaCard`（L2253–2276），`tarot` 使用 `S.tarotCards`、`noteItem/showCards`（L2365–2416），六爻/奇门在 L5084–5339 注册自己的投影。
+
+处理：BOARD_VIEWS registry 与 `boardView` dispatcher 永远只有一个，位于 `board.js`。纯投影先迁；上述四者在功能模块迁移时连同必要闭包一起迁，并通过 `Portal.board.register(feature, projector)` 注册。不得在 board.js 反向 import 功能视图，也不要求在首批改造这些闭包的数据来源。
+
+注册在该功能脚本加载时完成，早于入口首次渲染；归档不得因延后注册退回旧 DOM HTML。视图局部 projector 仍只能读冻结 Board 与其必要的只读视图数据，不得包含 AI 按钮与生效的交互事件。
+
+### 4.2 黄历路由依赖 `hlApplyMode`
+
+现状 `navigate()`（L868–910）在 alias 和首次渲染后调用 `hlApplyMode("pair")`，它由 `renderHuangli` 内部在 L2770 赋值。拆分后不能把黄历状态放回路由。
+
+处理：功能注册表增加可选钩子：
+
+```text
+Portal.features.huangli = {
+  render,
+  stageFeature: "huangli",          // huangli_pair 复用同一舞台
+  onRoute: function (mode) {...}    // 仅路由可见的适配，不得创建第二份会话状态
+}
+```
+
+`navigate()` 只执行 `route.render()` 与 `route.onRoute("pair")`，不读取黄历内部变量。
+
+### 4.3 紫微快照依赖 `zwS/zwRender`
+
+现状 `restoreStageSnap` L755–762 直接操作紫微状态并重绘。拆出紫微后若保留这段，快照层会反向依赖功能。
+
+处理：注册可选 `restoreSnapshot(snapshotState, root)`。快照层只负责识别 `zwState` 存在并回调；紫微模块负责视图/宫位/年份恢复顺序。Board 恢复与输出槽回填仍由公共快照层统一完成，功能不得自行写 sessionStorage。
+
+### 4.4 `archiveBeforeRepaint` 与 `sessOf` 的位置
+
+两者属于“解读生命周期”，不属于舞台。`archiveBeforeRepaint` 移入 `reading.js`，`sessOf` 也由 `reading.js` 提供；`stage.js` 只保留节点保活。
+
+### 4.5 `ROOT_SEL/QBOX_SEL` 与 `segSet` 等共享小件
+
+- `ROOT_SEL/QBOX_SEL` 不再复制两张表；快照、归档、提问定位统一调用 `Core.def(feature).root/qbox` 或 `Core.outsOf(feature)`。这是一次纯等价替换，必须在拆分前有静态断言覆盖。
+- `segSet`（L2074）虽在八字块附近，却是合婚/黄历共用的分段控件函数，随 `forms.js` 迁移；不得留在八字功能文件。
+- `CHART_CACHE` 移入 `storage.js`；账号清理调用 `Portal.storage.clearCharts()`，避免账号模块知道每个功能缓存键。`S.profileBirthLoading` 单飞状态归 `account.js`，只允许本模块写。
+
+### 4.6 登录切换与页面刷新
+
+`setProfile` 需要重建当前页，`account.js` 不反向调用路由。它使用入口处固定的具名回调：
+
+```text
+Portal.hooks.rerenderCurrentPage = function () { navigate(S.feature, true); };
+```
+
+### 4.7 解读链路与快照/个人中心的互相调用
+
+现状还有三个容易被忽略的回环：
+
+- `streamToUrl` 在完成后调用 `saveStageSnap`（L3409–3410）；
+- 历史追问完成后按当前 feature 调用 `renderProfile`（L3404）；
+- `qboxFor` 把紫微的两个提问框特判写在公共函数里（L3094–3096）。
+
+处理为三个固定接口，不引入事件总线：
+
+- `Portal.hooks.saveStageSnap`：由 snapshot 注册；reading 只在完成时调用，不直接 import snapshot；
+- `Portal.hooks.onReadingPersisted`：由 profile 注册；未在个人中心时保持空操作，不改变现有刷新语义；
+- 功能注册表可选 `questionSelector(container)`：紫微接管槽位选择，其它功能默认读 `Core.def(...).qbox`。
+
+这些回调只在用户发起解读时执行，模块加载阶段不会运行。禁止再扩张成任意字符串频道。除上述具名接口外，下层不得引用上层功能函数。
+
+### 4.8 视图私有状态与表单适配
+
+`pairFormParams` 末尾写 `setPartner`（L1405）；它不是纯表单模板。抽表单时通过 `Portal.forms.pairFormParams(..., { onPartner })` 接收 reading 提供的回调，forms 不 import Reading/Person。
+
+`pfFeaturesOf` 的历史筛选别名与 `pfState` 全部分段状态留在 `profile.js`；账号清理不再改它的内部结构，而是由 profile 注册固定的 `Portal.hooks.resetProfileView()` 供账号生命周期调用。`loading.*`、`mhDrawing/trDrawing/asDrawing`、`lastPair` 等同样保持在功能所有者内部，禁止聚合成新的全局状态杂物箱。
+
+`OUT_CACHE` 只由 stage 管理；snapshot 不得直接改字典，使用 stage 提供的保存/取回输出槽接口，保持出槽节点身份与事件绑定。
+
+`S.busy=false`、`ReadingSession.busy=false` 在当前代码中是控制噪声，不得趁拆包把它们“修正”为 `S.busyKeys[bkey]` 或开始流式状态。全体 `ReadingCore.toJSON/fromJSON`、契约探针与 public 键都不属于本设计。
+
+## 5. 加载顺序与故障策略
+
+`web/index.html` 底部顺序（`?v=` 按批次更新，未改文件可保持原版本）：
+
+```text
+request-gate.js → reading-core.js → portal/base.js → portal/storage.js → portal/api.js →
+portal/stage.js → portal/board.js → portal/forms.js → portal/reading.js →
+portal/snapshot.js → portal/account.js → portal/home.js →
+portal/features/{bazi,ziwei,meihua,tarot,liuyao,qimen,huangli,astrology,marriage}.js →
+portal/profile.js → portal/admin.js → portal.js
+```
+
+- `base.js` 必须最先执行；`portal.js` 必须最后执行。
+- 每个模块开头校验依赖命名空间，缺失直接 `throw new Error("...未加载")`，与现有 `reading-core` / `request-gate` 的硬失败一致；禁止静默降级。
+- 只在 `portal.js` 末尾进行一次首屏渲染，防止某功能文件尚未注册时命中空路由。
+- 不启用 `defer`，避免改变目前同步脚本执行顺序与 DOM 可达性。
+
+## 6. 分阶段实施与验收
+
+每个阶段单独提交、单独跑矩阵；上一阶段全绿才做下一阶段。
+
+### P0 基线与护栏（不改产品逻辑）
+
+1. 跑 `node tests/js/run_matrix.js` 固化 API 109、对象 45、契约 169、浏览器 54/161。
+2. 采集桌面 1280×900 与移动 390×844 的 12 功能截图基线（首页、盘面、已解读、归档、追问五种状态），产物放忽略目录，哈希与清单入设计记录。
+3. 新增测试侧 `portal_sources.py`：按固定模块清单读取全部 portal 源码，供现有源码护栏使用。先让 `test_reading_core_guard.py`、`test_frontend_tokens.py`、`test_bazi_liuyue.py`、`test_ziwei_palace_focus.py`、`test_no_silent_except.py`、`test_runtime_assets.py` 全部切到 bundle 读取，并保持断言不放松。
+4. 增加启动契约断言：入口最后、`reading-core`/`request-gate`/`markdown` 在前、每个模块 `?v=` 存在、无重复 `src`。
+
+### P1 只抽纯投影与舞台
+
+1. `base.js`：移出 `S`、`pageEpoch`、`esc/$/$$/warn/toast`、功能注册表；不移动业务函数。
+2. `board.js`：只移出 L32–352 的 registry、dispatcher 和该范围内的纯 Board 投影与 `putBoard`。meihua/tarot/liuyao/qimen 的投影仍暂留原位置并写入同一个 registry，P4 随各自闭包迁移。
+3. `stage.js`：移出 `stageEl/dropStages/preserveOutputs/clearOutCache`，并给 snapshot 窄输出槽接口。
+
+验收：对象契约快照、归档摘要、重绘保护、紫微切宫位保持完整；`test_frontend_tokens.py` 的八字选项顺序仍可通过 bundle 断言。
+
+### P2 抽共享解读链路
+
+1. `reading.js`：`sessOf`、归档、去重、参与人、`streamToUrl/streamAI`、追问条；完成回调改为 `Portal.hooks.*`。
+2. `snapshot.js`：舞台快照与输出槽恢复；注册 `saveStageSnap` hook；紫微先接 `restoreSnapshot` 适配。
+3. `storage.js`：命盘缓存键与清理。
+
+验收：断流失败与同轮重试、completed 门、归档只读、历史追问、刷新清空、A→B 换号、乱序响应全部通过。**此处不改变任何流协议。**
+
+### P3 抽表单与账号
+
+1. `api.js`：先抽 `profileRequest`，保持 profileId/token/owner/ticket 四重捕获不变。
+2. `forms.js`：出生/城市/双人/日期控件原样迁移。
+3. `account.js`：登录注册、档案载入、门禁、账号清理；注册 `rerenderCurrentPage` hook。
+
+验收：注册弹窗宽度、双栏合婚行高、出生时间与地点必填、登录后自动排盘、跨标签换号。
+
+### P4 抽页面功能
+
+顺序按耦合从低到高：
+
+1. `home.js`、`admin.js`。
+2. `liuyao.js`、`qimen.js`，连同各自 Board projector 与纯卦盘/奇门渲染迁移。
+3. `meihua.js`、`tarot.js`，各自连同 projector 的 `guaCard` 或牌义闭包；注册表动态登记后先验证归档卡不丢摘要。
+4. `astrology.js`、`bazi.js`。
+5. `marriage.js`（三路由共享结果渲染）。
+6. `huangli.js`（舞台复用 + 模式钩子；`hlApplyMode` 留在其内部）。
+7. `ziwei.js`（最大、含缓存与快照适配，最后）。
+8. `profile.js`（历史/记忆/详情，依赖最多）。
+
+每个功能迁移后必须保留其页面首个渲染、对象写回、DOM 投影、追问、归档、刷新和退出场景。禁止把 `currentPersons` 等共享逻辑复制到功能文件。
+
+### P5 收口
+
+- `portal.js` 只剩 L652–674 路由、L865–912 页面分发、L5341–5385 启动事件和入口编排。
+- 删除已迁移函数留下的重复定义；全仓 `rg "function renderBazi"` 只应命中一个模块。
+- 更新 `FRONTEND_DESIGN.md`（前端文件职责）与 `IMPLEMENTATION.md`；为本批写 changelog。
+- 最后再评估是否把 HTML 快照投影化；**不与拆分同批进行**。
+
+## 7. 测试与护栏策略
+
+拆分是等价迁移，不以“新测试全绿”替代旧行为：
+
+- `run_matrix.js` 每个阶段必跑；浏览器高频与 12 功能链路是主要回归网，真实 AI 继续 mock。
+- 源码护栏改为读取 bundle，而仍检查同一不变量：`Core.followNote`、`Core.outsOf`、`BOARD_VIEWS` 唯一 registry、`preserveOutputs`、`archiveBeforeRepaint`、`sessOf`、`Core.findReadingById`、`sess.find/begin/finish`、`putBoard` 各功能一次、快照 epoch/token 校验。
+- Board 视图不再要求所有 projector 位于同一文件：增加“每个功能恰好一个 projector 注册”的测试，并用真实 DOM 验证归档卡没有 `.tool-ai/.p-suggest/.p-switch`、摘要非空；这比按 `generalBoardView→boardView` 的源码区间巡查更准确。
+- 阶段 P1 的静态源码面可能变大，只要源码面新断言全过即合理；`test_no_silent_except.py` 必须同时扫描全部模块并报告文件名与行号。
+- 测试侧 `portal_sources.py` 固定读取顺序，`web/portal/**/*.js` 集合与 index 的 script src 集合必须一致，避免“加了文件没加载”或“加载了文件没被任何护栏扫描”。
+- 增加模块契约测试：所有 `Core.FEATURES` 均有注册渲染器；注册的页面都能被 `navigate` 找到；不存在重复功能注册；启动时必须报出缺失模块。
+- 视觉回归：同视口截图与基线做像素差异，重点检查紫微宫位卡、八字选项卡、黄历双人切换、合婚双栏与移动端抽屉。
+- 性能验证只测可控项：脚本数、`DOMContentLoaded`、首屏 JS 解析时间、一次功能切换的 Layout 次数；不作为线上 P99 承诺。拆分目标是降耦合，不承诺此处有 100x。
+
+## 8. 风险清单
+
+| 风险 | 触发 | 预防 |
+|---|---|---|
+| 加载顺序改变导致 `undefined` | 功能文件先于 base / 入口先执行 | 固定同步顺序，模块装载断言，入口最后启动 |
+| 顶层 `var`/闭包迁移后时序变化 | 直接把代码搬到新 IIFE | 代码原样迁移；所有可变共享值先收口到 base/storage；每个模块自包含 `"use strict"` |
+| 快照恢复丢紫微对话 | 快照层反向依赖功能 | `restoreSnapshot` 适配器；同批跑 I/M 紫微场景 |
+| 黄历双人串单人会话 | 路由别名被拆掉 | 注册表保留 `stageFeature` 与 `onRoute`；跑双人归档/切换 |
+| 静态护栏大面积误报 | 仍读单一 portal.js | 先上 bundle 读取器，禁止删除断言以求绿 |
+| 缓存混用旧模块 | 新文件未 bump 版本 | 每批只 bump 改动文件，index 保持 no-store；启动检查版本存在 |
+| 拆分变成重写 | 同批改流式/快照/框架 | 明确非目标；每阶段只移动职责并保持已有 API |
+
+## 9. 回滚
+
+每阶段独立 commit，按模块文件为单位删除并恢复 `portal.js` 对应片段即可回滚；不改数据库 schema、不改后端协议、不改 CSS token。若任一阶段出现无法在阶段内修复的浏览器回归，立即回到上一阶段提交，不带病继续拆。
+
+## 10. 本批结论
+
+`portal.js` 应拆，但优先级低于已完成的正确性、资产与快照治理。建议下一步先做 P0 + P1（基线、base、board、stage），收益是去掉最大纯渲染块且不触碰读写状态；`streamToUrl`、紫微与个人中心必须在其后、每次只迁一处。
