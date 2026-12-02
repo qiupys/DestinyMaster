@@ -19,22 +19,8 @@ def _now() -> str:
 
 
 def _ensure_table() -> None:
-    c = profile_store.db()
-    c.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS personal_memory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            profile_id INTEGER NOT NULL,
-            content TEXT NOT NULL,
-            category TEXT NOT NULL DEFAULT '综合',
-            source TEXT NOT NULL DEFAULT '手动添加',
-            ts TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_pm_profile ON personal_memory(profile_id, id DESC);
-        """
-    )
-    c.commit()
+    """兼容原调用入口；首次取得 db 连接时统一建表，后续操作无 DDL。"""
+    profile_store.db()
 
 
 def list_items(profile_id: int) -> list[dict]:
@@ -75,6 +61,7 @@ def add(profile_id: int, content: str, category: str = "综合", source: str = "
         return None
     if category not in CATEGORIES:
         category = "综合"
+    _ensure_table()
     now = _now()
     c = profile_store.db()
     cur = c.execute(
@@ -90,6 +77,7 @@ def update(profile_id: int, mem_id: int, content: str, category: str | None = No
     content = (content or "").strip()
     if not content:
         return False
+    _ensure_table()
     c = profile_store.db()
     if category in CATEGORIES:
         cur = c.execute(
@@ -106,6 +94,7 @@ def update(profile_id: int, mem_id: int, content: str, category: str | None = No
 
 
 def delete(profile_id: int, mem_id: int) -> bool:
+    _ensure_table()
     c = profile_store.db()
     cur = c.execute("DELETE FROM personal_memory WHERE id=? AND profile_id=?", (mem_id, profile_id))
     c.commit()

@@ -28,7 +28,8 @@ function check(cond, name, detail) {
 }
 function sse(text, hid) {
   return 'data: {"delta":' + JSON.stringify(text) + "}\n\n" +
-         'data: {"hid":' + hid + "}\n\n" + "data: [DONE]\n\n";
+         'data: {"hid":' + hid + "}\n\n" +
+         'data: {"completed":true,"status":"completed"}\n\n' + "data: [DONE]\n\n";
 }
 function waitHttp(url, timeoutMs) {
   var start = Date.now();
@@ -118,8 +119,8 @@ function login(page, user) {
       route.fulfill({ status: 200, contentType: "text/event-stream",
         body: sse("矩阵 mock 追问答复。", ++hidSeq) });
     });
-    // 本地缺 horoscope.js：紫微运限走 mock。range 用线上真实形态（对象区间），
-    // 防止投影再用 array.join 时静默抛错、归档摘要变空（v131 线上抽查抓到）。
+    // 浏览器链路用固定运限对象保证形状/投影确定性；真实 Node 目标运限另由
+    // tests/api/test_runtime_assets.py 验证。range 用线上真实对象区间（v132 修复）。
     await page.route("**/api/horoscope*", function (route) {
       route.fulfill({ status: 200, contentType: "application/json",
         body: JSON.stringify({ ok: true, horoscope: {

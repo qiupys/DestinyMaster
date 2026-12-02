@@ -15,9 +15,12 @@ var env = Object.assign({}, process.env, {
 var stages = [
   ["API 链路矩阵 + 静态护栏", PROJ + "/.venv-dev/bin/python",
     ["-m", "unittest", "discover", "-s", "tests/api", "-p", "test_*.py"]],
+  ["Markdown 消毒与格式浏览器回归", process.execPath, ["tests/js/test_markdown_safety.js"]],
+  ["请求代次与账号隔离单测", process.execPath, ["tests/js/test_request_gate.js"]],
   ["对象模型定点单测", process.execPath, ["tests/js/test_reading_core.js"]],
   ["对象层契约矩阵", process.execPath, ["tests/js/test_contract_matrix.js"]],
   ["变异探针（历史 bug 注入）", process.execPath, ["tests/js/test_mutation_probes.js"]],
+  ["请求与账号隔离浏览器回归", process.execPath, ["tests/js/test_request_isolation.js"]],
   ["浏览器高频场景", process.execPath, ["tests/js/test_reading_e2e.js"]],
   ["浏览器链路矩阵", process.execPath, ["tests/js/test_browser_matrix.js"]]
 ];

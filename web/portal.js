@@ -9,6 +9,9 @@
   // 判断状态一律问对象，不再扫 DOM 文本——杜绝「展示与解读脱节」。
   var Core = window.ReadingCore;
   if (!Core) throw new Error("reading-core.js 未加载：请检查 index.html 脚本顺序");
+  if (!window.RequestGate) throw new Error("request-gate.js 未加载：请检查 index.html 脚本顺序");
+  var requestGate = new window.RequestGate();
+  var PROFILE_REQUEST_OWNER = {};
 
   var S = {
     feature: "home",
@@ -444,6 +447,8 @@
       });
     }
   } catch (e) { warn("读取本地登录态失败", e); }
+  if (!S.profile || S.profile.id == null || !S.profile.token) S.profile = null;
+  requestGate.syncProfile(S.profile);   // 初始化代次；本次启动新建的内存不应被清空
 
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
@@ -538,10 +543,9 @@
     });
     if (S.zw) { S.zw.chart = null; S.zw.id = null; S.zw.key = null; S.zw.horo = null; }
     if (S.profile) {
-      fetch("/api/profile/get?id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token))
-        .then(function (r) { return r.json(); }).then(function (d) {
-          if (d.ok && d.profile) S.profileBirth = d.profile.birth || null;
-        }).catch(function (e) { warn("刷新档案出生信息失败", e); });
+      S.profileBirth = null;
+      S.profileBirthLoading = false;
+      loadProfileBirth();
     }
   }
   /* 销毁所有功能舞台缓存（提问/解读/追问/门禁 DOM）。登录或退出都必须调用：
@@ -549,6 +553,7 @@
   function dropStages() {
     Object.keys(S.stageCache).forEach(function (k) {
       var el = S.stageCache[k];
+      requestGate.invalidateOwner(el);
       if (el && el.parentNode) el.parentNode.removeChild(el);
       delete S.stageCache[k];
     });
@@ -562,7 +567,9 @@
     Core.clearAll();                    // v116：解读对象仓库随用户数据一起清空
     OUT_CACHE = {};                     // v121：重绘保护缓存按用户隔离，退出即清
     S.profileBirth = null;
+    S.profileBirthLoading = false;
     S.zw = null; S.zwFromProfile = false;
+    var modal = $("#p-modal"); if (modal) modal.classList.add("hidden");
     // 三个命盘缓存全清（此前只清紫微，八字/占星残留靠 uid 兜底，不算彻底）
     Object.keys(CHART_CACHE).forEach(function (f) {
       try { sessionStorage.removeItem(CHART_CACHE[f]); }
@@ -574,37 +581,48 @@
   /* 加载登录档案的出生资料到 S.profileBirth：命盘类 Person 快照（对话导入用户信息）的
      唯一来源。登录态可能来自 localStorage 恢复（未经 setProfile），故初始化与登录后都要拉。
      只加载一次，档案变更走 profileBirthChanged() 刷新。 */
+  function profileRequest(owner, scope, ticket) {
+    if (!S.profile) return Promise.resolve(null);
+    var profileId = S.profile.id, token = S.profile.token;
+    ticket = ticket || requestGate.begin(scope || "profile", owner || PROFILE_REQUEST_OWNER);
+    return fetch("/api/profile/get?id=" + encodeURIComponent(profileId) + "&token=" + encodeURIComponent(token))
+      .then(function (r) { return r.json(); })
+      .then(function (d) { return requestGate.isCurrent(ticket) ? d : null; });
+  }
   function loadProfileBirth() {
     if (!S.profile || S.profileBirth || S.profileBirthLoading) return Promise.resolve(null);
-    S.profileBirthLoading = true;
-    return fetch("/api/profile/get?id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token))
-      .then(function (r) { return r.json(); })
+    var ticket = requestGate.begin("profile:birth", PROFILE_REQUEST_OWNER);
+    S.profileBirthLoading = ticket;
+    return profileRequest(PROFILE_REQUEST_OWNER, "profile:birth", ticket)
       .then(function (d) {
+        if (!d) return null;                     // 账号变化或更新的档案请求已接管
         S.profileBirthLoading = false;
         if (d.ok && d.profile) S.profileBirth = d.profile.birth || null;
         return S.profileBirth;
       })
-      .catch(function (e) { S.profileBirthLoading = false; warn("加载档案出生资料失败", e); return null; });
+      .catch(function (e) {
+        // 新账号已重置 loading，旧请求网络失败不许再写回。
+        if (requestGate.isCurrent(ticket)) S.profileBirthLoading = false;
+        warn("加载档案出生资料失败", e); return null;
+      });
   }
-  function setProfile(p) {
-    var wasLogged = !!S.profile;
-    var changed = wasLogged !== !!p;
-    S.profile = p;
-    try { p ? localStorage.setItem("zw-profile", JSON.stringify(p)) : localStorage.removeItem("zw-profile"); }
-    catch (e) { warn("保存登录态失败", e); }
-    if (!p) clearAllSnaps();   // 未登录（含直接删 localStorage 后刷新）一律清残留快照，防串账号
-    if (changed) {
-      if (!p) clearUserData();
-      else {
-        dropStages();
-        Core.clearAll(); OUT_CACHE = {};           // 登录也主动清旧会话，不依赖「未登录不能解读」的前提
-        loadProfileBirth();                        // 加载档案出生资料供 Person 快照
-      }
+  function setProfile(p, options) {
+    options = options || {};
+    var next = p && p.id != null && p.token ? { id: p.id, token: p.token, name: p.name || "" } : null;
+    var accountChanged = requestGate.syncProfile(next);
+    S.profile = next;
+    if (!options.fromStorage) {
+      try { next ? localStorage.setItem("zw-profile", JSON.stringify(next)) : localStorage.removeItem("zw-profile"); }
+      catch (e) { warn("保存登录态失败", e); }
+    }
+    if (accountChanged) {
+      clearUserData();
+      if (next) loadProfileBirth();               // B 的请求会淘汰 A 的一切迟到响应
     }
     renderUser();
-    // 登录/退出后立刻刷新当前视图：个人中心刷新统计，其它页强制重建（门禁 ↔ 档案带入）
-    if (changed && S.feature === "profile") renderProfile();
-    else if (changed) navigate(S.feature, true);
+    // 同账号仅改名字保留对话；登录/退出/换号才重建舞台。
+    if (accountChanged && S.feature === "profile") renderProfile();
+    else if (accountChanged) navigate(S.feature, true);
   }
   function renderUser() {
     var el = $("#p-user");
@@ -714,12 +732,13 @@
     }
     var st = S.stageCache[stageFeat || feat];
     if (!st || st.dataset.snapRestored === "1") return;
+    var snapshotTicket = requestGate.begin("snapshot:" + feat, st);
     // 命盘类排盘是异步的（拉档案/算盘后 innerHTML 重建结果区）。等结果卡出现再恢复快照，
     // 否则会被随后落地的排盘覆盖。最多等 ~2s；纯占卜类结果区同步生成，立即可恢复。
     var rootSel = snap.rootId ? "#" + snap.rootId : (ROOT_SEL[feat] || null);
     var tries = 0;
     function attempt() {
-      if (!st.isConnected) return;                 // 已被销毁，放弃
+      if (!requestGate.isCurrent(snapshotTicket) || !st.isConnected) return;  // 换号/销毁后停止恢复
       if (st.dataset.snapRestored === "1") return;  // 已被别处恢复
       var root = rootSel ? $(rootSel, st) : null;
       // 结果区还没排盘且是命盘类 → 再等。紫微盘面没有 .p-result，
@@ -1324,8 +1343,9 @@
       btn.onclick = function () {
         if (!S.profile) { requireLogin(); return; }
         var pfx = btn.getAttribute("data-import");
-        fetch("/api/profile/get?id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token))
-          .then(function (r) { return r.json(); }).then(function (d) {
+        profileRequest(stageEl(), "profile:pair-import")
+          .then(function (d) {
+            if (!d) return;
             var b = d.ok && d.profile && d.profile.birth;
             if (!b || !(b.year || b.date)) { toast("档案中还没有完整出生信息，请先到个人中心补全"); return; }
             var seg = String(b.date || "").split("-");
@@ -1782,10 +1802,12 @@
       // 登录态且非写回：命中缓存直接用缓存数据渲染，不重复请求排盘（档案变更会清缓存）
       var cacheKey = qs.replace(/&save=1.*$/, "");
       var cached = (S.profile && !saveBirth) ? chartCacheGet("bazi") : null;
+      var calcTicket = requestGate.begin("bazi:calc", stageEl());
       var fetchJson = (cached && cached.key === cacheKey && cached.uid === S.profile.id && cached.data)
         ? (function () { return Promise.resolve(cached.data); })
         : (function () { return fetch("/api/bazi/calc?" + qs).then(function (r) { return r.json(); }); });
       fetchJson().then(function (d) {
+        if (!requestGate.isCurrent(calcTicket)) return;
         if (!d.ok) { $("#bz-err").textContent = d.error || "排盘失败"; return; }
         if (S.profile && !saveBirth) chartCacheSet("bazi", { key: cacheKey, uid: S.profile.id, data: d });
         if (d.birth_saved) {
@@ -2027,8 +2049,9 @@
     });
     // 登录后自动带入档案出生信息，并直接排出盘（无需再手动点计算）
     if (S.profile) {
-      fetch("/api/profile/get?id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token))
-        .then(function (r) { return r.json(); }).then(function (d) {
+      profileRequest(stageEl(), "profile:bazi")
+        .then(function (d) {
+          if (!d) return;
           if (d.ok && d.profile && d.profile.birth) {
             var b = d.profile.birth;
             var yyyy = b.year, mm = b.month, dd = b.day;
@@ -2100,7 +2123,8 @@
         gate.innerHTML = '<span class="bg-ic">◈</span><span class="bg-txt">梅花解卦将结合您的八字命局以提高准确度——请先登录并补全出生信息。</span>';
         return;
       }
-      fetch("/api/profile/get?id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token)).then(function (r) { return r.json(); }).then(function (d) {
+      profileRequest(stageEl(), "profile:meihua").then(function (d) {
+        if (!d) return;
         var b = (d.ok && d.profile && d.profile.birth) || {};
         var complete = !!(b.year && b.month && b.day && b.know_time !== false && b.hour !== null && b.hour !== undefined && b.hour !== "");
         mhBaziReady = complete;
@@ -2259,8 +2283,10 @@
       if (!q0) { toast("请先写下你的决策问题"); $("#mh-q").focus(); return; }
       mhDrawing = true;
       $("#mh-err").textContent = "";
+      var calcTicket = requestGate.begin("meihua:calc", stageEl());
       // 所问之事作为起卦变量之一随 calc 下发（随机起卦时与时刻/随机源共同参与起数）
       fetch("/api/meihua/calc?" + mhParams() + "&question=" + encodeURIComponent(q0)).then(function(r){return r.json();}).then(function(d){
+        if (!requestGate.isCurrent(calcTicket)) return;
         mhDrawing = false;
         if (!d.ok) { $("#mh-err").textContent = d.error || "起卦失败"; return; }
         var bianUpper = (d.bian_gua && d.bian_gua.upper) || d.upper;
@@ -2400,8 +2426,10 @@
       var q0 = $("#tr-q").value.trim();
       if (!q0) { toast("请先写下你想问的事，再抽牌"); $("#tr-q").focus(); return; }
       trDrawing = true;
+      var calcTicket = requestGate.begin("tarot:calc", stageEl());
       // 所问之事作为抽牌变量之一随 calc 下发（与时刻/随机源共同参与抽牌，问题唯一改变也会改变牌面分布）
       fetch("/api/tarot/calc?" + trParam() + "&question=" + encodeURIComponent(q0)).then(function(r){return r.json();}).then(function(d){
+        if (!requestGate.isCurrent(calcTicket)) return;
         trDrawing = false;
         if (!d.ok) { $("#tr-err").textContent = d.error || "抽牌失败"; return; }
         // 每次抽牌 = 新一轮：先把上一整轮（牌面+解读+追问链）折叠归档，再渲染新牌面。
@@ -2506,8 +2534,9 @@
 
     // 登录态：拉档案 → 回填表单 → 出生信息完整则自动出盘（命中缓存直接用，不重复排盘）
     if (S.profile) {
-      fetch("/api/profile/get?id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token))
-        .then(function (r) { return r.json(); }).then(function (d) {
+      profileRequest(stageEl(), "profile:astrology")
+        .then(function (d) {
+          if (!d) return;
           if (d.ok && d.profile && d.profile.birth) {
             var b = d.profile.birth;
             asProfileBirth = b; S.profileBirth = b;
@@ -2634,10 +2663,15 @@
       if (cached && cached.key === key && cached.uid === S.profile.id && cached.data) { paint(cached.data); return; }
       asDrawing = true;
       $("#as-err").textContent = "";
+      var calcTicket = requestGate.begin("astrology:calc", stageEl());
       fetch("/api/astrology/calc?" + qs).then(function (r) { return r.json(); }).then(function (d) {
+        if (!requestGate.isCurrent(calcTicket)) return;
         if (!d.ok) { asDrawing = false; $("#as-err").textContent = d.error || "排盘失败"; return; }
         paint(d);
-      }).catch(function () { asDrawing = false; $("#as-err").textContent = "排盘失败，请检查出生资料后重试"; });
+      }).catch(function () {
+        if (!requestGate.isCurrent(calcTicket)) return;
+        asDrawing = false; $("#as-err").textContent = "排盘失败，请检查出生资料后重试";
+      });
     }
     function castAstro() {
       if (asDrawing) return;
@@ -2665,6 +2699,7 @@
     var now = new Date();
     var view = { y: now.getFullYear(), m: now.getMonth() + 1 };
     var sel = { y: view.y, m: view.m, d: now.getDate() };
+    var owner = stageEl();
 
     /* 两个子功能共用同一张日历与当日历注（上方），只切换下方提问卡。
        此前拆成两个 stage 会重复 #hl-cal/#hl-day id，全局选择器命中隐藏舞台 → 日历恒「加载中」。 */
@@ -2720,14 +2755,16 @@
     function setMode(v) {
       var next = v === "pair";
       if (next === isPair) return;
+      // 先按旧功能归档，再换身份；否则 huangli_pair 无法接管 huangli 的 current。
+      var oldFeat = feat;
+      requestGate.invalidateScope("huangli:day", owner);
+      archiveBeforeRepaint($("#hl-result"), oldFeat);
       isPair = next;
       feat = isPair ? "huangli_pair" : "huangli";
       segSet($("#hl-tabs"), isPair ? "pair" : "personal");
-      // 切子功能 = 新盘面身份：旧对话按「旧 rk + 问题」归档（对象与 DOM 同步），
-      // 不再直接 innerHTML 清空——此前对象仍留在 session 里，刷新后又冒出来。
-      archiveBeforeRepaint($("#hl-result"), feat);
       $("#hl-result").innerHTML = "";
       drawForm();
+      loadDay();   // 两个子功能共用日期，但 Board 仍归属各自功能
     }
     // 旧链接 #/huangli_pair 直达双人择日子功能：切回来时也能定位
     hlApplyMode = function (v) { setMode(v); };
@@ -2753,18 +2790,21 @@
 
     /* ---- 月历 ---- */
     function renderCal() {
-      fetch("/api/huangli/month?year=" + view.y + "&month=" + view.m)
+      var requestedView = { y: view.y, m: view.m };
+      var ticket = requestGate.begin("huangli:calendar", owner);
+      fetch("/api/huangli/month?year=" + requestedView.y + "&month=" + requestedView.m)
         .then(function (r) { return r.json(); }).then(function (d) {
+          if (!requestGate.isCurrent(ticket)) return;
           if (!d.ok) { $("#hl-cal").innerHTML = '<p class="p-err">' + esc(d.error || "加载失败") + '</p>'; return; }
-          var years = [], y0 = view.y - 6;
+          var years = [], y0 = requestedView.y - 6;
           for (var i = 0; i < 13; i++) years.push(y0 + i);
           var html =
             '<div class="hl-head">' +
-              '<div><div class="hl-title">' + view.y + '年' + view.m + '月</div>' +
+              '<div><div class="hl-title">' + requestedView.y + '年' + requestedView.m + '月</div>' +
               '<div class="hl-sub">农历' + esc(d.lunar_year) + '年' + esc(d.lunar_month) + '</div></div>' +
               '<div class="hl-ctl">' +
-                '<select class="ti" id="hl-year">' + years.map(function (y) { return '<option value="' + y + '"' + (y === view.y ? ' selected' : '') + '>' + y + '年</option>'; }).join("") + '</select>' +
-                '<select class="ti" id="hl-month">' + [1,2,3,4,5,6,7,8,9,10,11,12].map(function (m) { return '<option value="' + m + '"' + (m === view.m ? ' selected' : '') + '>' + m + '月</option>'; }).join("") + '</select>' +
+                '<select class="ti" id="hl-year">' + years.map(function (y) { return '<option value="' + y + '"' + (y === requestedView.y ? ' selected' : '') + '>' + y + '年</option>'; }).join("") + '</select>' +
+                '<select class="ti" id="hl-month">' + [1,2,3,4,5,6,7,8,9,10,11,12].map(function (m) { return '<option value="' + m + '"' + (m === requestedView.m ? ' selected' : '') + '>' + m + '月</option>'; }).join("") + '</select>' +
                 '<button class="hl-nav" id="hl-prev" aria-label="上个月">‹</button>' +
                 '<button class="hl-nav" id="hl-next" aria-label="下个月">›</button>' +
               '</div>' +
@@ -2772,7 +2812,7 @@
             '<div class="hl-week">' + ["日","一","二","三","四","五","六"].map(function (w) { return '<div>' + w + '</div>'; }).join("") + '</div>' +
             '<div class="hl-grid">' + d.lead.concat(d.days, d.tail).map(function (c) {
               var cls = "hl-cell" + (c.off ? " dim" : "") + (c.today ? " today" : "") +
-                (c.off === 0 && c.d === sel.d && sel.y === view.y && sel.m === view.m ? " sel" : "");
+                (c.off === 0 && c.d === sel.d && sel.y === requestedView.y && sel.m === requestedView.m ? " sel" : "");
               return '<div class="' + cls + '" data-d="' + c.d + '" data-off="' + c.off + '" data-today="' + (c.today ? 1 : 0) + '">' +
                 '<b>' + c.d + '</b><span>' + esc(c.lunar) + '</span>' + (c.mark ? '<em>' + esc(c.mark) + '</em>' : '') + '</div>';
             }).join("") + '</div>';
@@ -2803,16 +2843,23 @@
               loadDay();
             };
           });
-        }).catch(function () { $("#hl-cal").innerHTML = '<p class="p-err">日历加载失败，请刷新重试</p>'; });
+        }).catch(function () {
+          if (requestGate.isCurrent(ticket)) $("#hl-cal").innerHTML = '<p class="p-err">日历加载失败，请刷新重试</p>';
+        });
     }
 
     /* ---- 当日历注（开放式面板，按参考样式排版） ---- */
     function loadDay() {
-      fetch("/api/huangli/calc?" + hlParam()).then(function (r) { return r.json(); }).then(function (d) {
+      var selected = { y: sel.y, m: sel.m, d: sel.d };
+      var featureAtStart = feat;
+      var ticket = requestGate.begin("huangli:day", owner);
+      var qs = "year=" + selected.y + "&month=" + selected.m + "&day=" + selected.d;
+      fetch("/api/huangli/calc?" + qs).then(function (r) { return r.json(); }).then(function (d) {
+        if (!requestGate.isCurrent(ticket)) return;
         if (!d.ok) { $("#hl-day").innerHTML = '<p class="p-err" style="text-align:center">' + esc(d.error || "查询失败") + '</p>'; return; }
-        // v126：历注数据存进 Board 对象（真相源）；日期身份让追问/归档能按盘回看。
-        putBoard(feat, "day|" + sel.y + "-" + sel.m + "-" + sel.d, d,
-          { date: sel.y + "-" + sel.m + "-" + sel.d }, "");
+        // 标题、rk、事实必须都来自同一个日期快照，杜绝「标题 11 号 / 事实 10 号」。
+        putBoard(featureAtStart, "day|" + selected.y + "-" + selected.m + "-" + selected.d, d,
+          { date: selected.y + "-" + selected.m + "-" + selected.d }, "");
         var yiItems = (d.yi || []).slice(0, 14), jiItems = (d.ji || []).slice(0, 14);
         var yi = yiItems.length ? yiItems.map(function (t) { return "• " + esc(t); }).join("  ") : "诸事不宜";
         var ji = jiItems.length ? jiItems.map(function (t) { return "• " + esc(t); }).join("  ") : "—";
@@ -2825,7 +2872,7 @@
           '<div class="hl-panel">' +
             '<div class="hlp-top"><span class="hlp-tag">当日历注</span>' +
               '<button class="hlp-share" id="hl-share"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="6" cy="12" r="2.6"/><circle cx="17" cy="6" r="2.6"/><circle cx="17" cy="18" r="2.6"/><path d="M8.3 10.8l6.4-3.5M8.3 13.2l6.4 3.5"/></svg>分享图片</button></div>' +
-            '<h2 class="hlp-date">' + sel.y + '年' + sel.m + '月' + sel.d + '日</h2>' +
+            '<h2 class="hlp-date">' + selected.y + '年' + selected.m + '月' + selected.d + '日</h2>' +
             '<div class="hlp-sub"><span>农历 ' + esc(d.lunar) + '</span><span>星期' + esc(d.week) + '</span></div>' +
             '<div class="hlp-tri">' +
               '<div><i>生肖</i><b>' + esc([d.shengxiao.year, d.shengxiao.month, d.shengxiao.day].join(" · ")) + '</b></div>' +
@@ -2864,11 +2911,13 @@
               '<div><i>物候</i><b>' + esc(d.hou || "") + ' ' + esc(d.wuhou || "") + '</b></div>' +
             '</div></div>' +
           '</div>';
-        $("#hl-share").onclick = function () { shareDay(d); };
-      }).catch(function () { $("#hl-day").innerHTML = '<p class="p-err" style="text-align:center">历注加载失败，请重试</p>'; });
+        $("#hl-share").onclick = function () { shareDay(d, selected); };
+      }).catch(function () {
+        if (requestGate.isCurrent(ticket)) $("#hl-day").innerHTML = '<p class="p-err" style="text-align:center">历注加载失败，请重试</p>';
+      });
     }
-    /* 分享图片：把当日历注要点绘成 PNG 下载 */
-    function shareDay(d) {
+    /* 分享图片：导出所用日期固定为该面板发起计算时的快照。 */
+    function shareDay(d, selected) {
       var c = document.createElement("canvas");
       c.width = 900; c.height = 640;
       var ctx = c.getContext("2d");
@@ -2876,7 +2925,7 @@
       ctx.fillStyle = "#9ca3af"; ctx.font = "22px sans-serif";
       ctx.fillText("当日历注 · Destiny Master", 60, 70);
       ctx.fillStyle = "#111827"; ctx.font = "bold 52px sans-serif";
-      ctx.fillText(sel.y + "年" + sel.m + "月" + sel.d + "日", 60, 150);
+      ctx.fillText(selected.y + "年" + selected.m + "月" + selected.d + "日", 60, 150);
       ctx.fillStyle = "#6b7280"; ctx.font = "26px sans-serif";
       ctx.fillText("农历 " + d.lunar + "　星期" + d.week, 60, 200);
       ctx.fillStyle = "#374151"; ctx.font = "28px sans-serif";
@@ -2893,7 +2942,7 @@
       ctx.fillStyle = "#9ca3af"; ctx.font = "20px sans-serif";
       ctx.fillText("仅供自我探索与文化娱乐，不构成现实决策建议", 60, 600);
       var a = document.createElement("a");
-      a.download = "huangli-" + sel.y + "-" + sel.m + "-" + sel.d + ".png";
+      a.download = "huangli-" + selected.y + "-" + selected.m + "-" + selected.d + ".png";
       a.href = c.toDataURL("image/png");
       a.click();
       toast("历注图片已生成");
@@ -3089,6 +3138,8 @@
   function revealAnswered(hit, msg) {
     if (!hit) return;
     var target = hit.node;
+    // 对象可能已解读但输出槽尚未投影/被暂时移走；只回对象状态，不解引用空节点。
+    if (!target) return;
     if (hit.isArchive) target.classList.add("p-ai-open");
     else target.classList.remove("p-ai-folded");   // 当前卡若被收起，定位时展开
     target.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -3199,6 +3250,8 @@
     if (!S.busyKeys) S.busyKeys = {};
     if (S.busyKeys[bkey]) { toast("此处解读进行中，请稍候"); return; }
     S.busyKeys[bkey] = true;
+    var streamTicket = requestGate.begin("stream:" + bkey, container);
+    function streamCurrent() { return requestGate.isCurrent(streamTicket); }
     var holderId = "ai-" + Date.now();
     // 新提问的旧轮归档已在 streamAI / 抽牌流程里完成（整轮移出结果容器）。
     // v127：追问不再渲染成独立 .p-ai 卡（带卡头/展开按钮的一条条），而是内联段落
@@ -3213,6 +3266,9 @@
         '<span class="p-ai-title">' + headLabel + ' · ' + esc(question) + '</span></div>' +
         '<div class="p-ai-body"><span class="p-cursor"></span></div></div>';
     if (isNewQuestion) {
+      // 失败卡不进入历史、不占轮次；同轮重试时先移除其视觉占位。
+      Array.prototype.slice.call(container.querySelectorAll(".p-ai.p-ai-failed"))
+        .forEach(function (node) { if (node.parentNode) node.parentNode.removeChild(node); });
       // 解读卡一律排在【提问框下方】：先提问、再解读，符合阅读顺序。
       // 六爻/奇门的提问框(.bz-ask)与盘面(.p-result)同在结果容器内，若插到盘面之后会
       // 落在提问框上方（截图反馈的问题）；故优先插到提问框之后。
@@ -3230,7 +3286,9 @@
     var body = $(".pf-fu-body", holder) || $(".p-ai-body", holder);
     // 点击 AI 解读后立即滚到解读框，避免停留在结果上方
     $("#" + holderId).scrollIntoView({ behavior: "smooth", block: "nearest" });
-    var full = "", buf = "", hid = 0;
+    // serverCompleted 是真实完成门闩，reader Done/[DONE] 只有传输结束语义。
+    var full = "", buf = "", hid = 0, reader = null;
+    var serverCompleted = false, terminal = false;
     // v116：对象联动。新解读=创建 Reading（带参与人快照）；追问=定位所属 Reading。
     // 参与人快照从当前登录档案构造，解读一旦开始即冻结，追问沿用同一份。
     var sess = sessOf(container);
@@ -3252,8 +3310,24 @@
       }
     }
 
+    function failStream(message) {
+      if (terminal || !streamCurrent()) return false;
+      terminal = true;
+      S.busyKeys[bkey] = false;
+      var card = $("#" + holderId);
+      if (card) card.classList.add("p-ai-failed");
+      // 已生成的 partial 可见但显式标失败；错误绝不拼进 Reading.answer。
+      body.insertAdjacentHTML("beforeend", '<div class="p-err">解读失败：' +
+        esc(message || "解读流未完整结束，请重试") + '</div>');
+      if (isNewQuestion && reading) sess.abort(reading);
+      if (reader) reader.cancel().catch(function (e) { warn("停止失败解读流", e); });
+      if (onDone) onDone(false);
+      return false;
+    }
+
     fetch(url)
       .then(function (resp) {
+        if (!streamCurrent()) return;
         if (!resp.ok) throw new Error("HTTP " + resp.status);
         // 错误路径后端返回 JSON（非 SSE）：直接在卡内显示明确原因，不留空白卡
         var ct = resp.headers.get("content-type") || "";
@@ -3262,42 +3336,59 @@
             throw new Error((o && o.error) || "解读失败，请稍后重试");
           });
         }
-        var reader = resp.body.getReader(), decoder = new TextDecoder();
+        reader = resp.body.getReader();
+        var decoder = new TextDecoder();
         function pump() {
           return reader.read().then(function (res) {
+            if (!streamCurrent()) {
+              reader.cancel().catch(function (e) { warn("结束过期解读流", e); });
+              return;
+            }
+            if (terminal) return;
             if (res.done) { finish(); return; }
             buf += decoder.decode(res.value, { stream: true });
             var lines = buf.split("\n\n"); buf = lines.pop();
             lines.forEach(function (line) {
-              if (!line.indexOf("data:")) {
-                var data = line.slice(5).trim();
-                if (data === "[DONE]") { return; }
-                try {
-                  var o = JSON.parse(data);
-                  if (o.cached) { full = ""; }
-                  if (o.delta) { full += o.delta; render(); }
-                  if (o.hid) { hid = o.hid; }
-                } catch (e) { warn("跳过一条非 JSON 的 SSE 增量", e); }
-              }
+              if (terminal || !streamCurrent() || line.indexOf("data:")) return;
+              var data = line.slice(5).trim();
+              if (data === "[DONE]") return;
+              try {
+                var o = JSON.parse(data);
+                if (o.error) { failStream(o.error); return; }
+                if (o.completed === false) {
+                  failStream("解读未完整结束，请重试");
+                  return;
+                }
+                if (o.completed === true && o.status === "completed") serverCompleted = true;
+                if (o.cached) { full = ""; }
+                if (o.delta) { full += o.delta; render(); }
+                if (o.hid) { hid = o.hid; }
+              } catch (e) { warn("跳过一条非 JSON 的 SSE 增量", e); }
             });
+            if (terminal) return;
             return pump();
           });
         }
         return pump();
       })
       .catch(function (e) {
-        body.innerHTML = '<div style="color:var(--cinnabar)">解读失败：' + esc(e.message) + '</div>';
-        S.busyKeys[bkey] = false;
-        if (onDone) onDone(false);
+        failStream(e && e.message ? e.message : "network error");
       });
     function render() {
-      try { body.innerHTML = (window.marked ? marked.parse(full) : esc(full)) + '<span class="p-cursor"></span>'; }
+      if (terminal || !streamCurrent()) return;
+      try { body.innerHTML = SafeMarkdown.render(full) + '<span class="p-cursor"></span>'; }
       catch (e) { body.innerHTML = esc(full) + '<span class="p-cursor"></span>'; }
       body.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
     function finish() {
+      if (terminal || !streamCurrent()) return false;
+      if (!serverCompleted) {
+        failStream("解读流未完整结束，请重试");
+        return;
+      }
+      terminal = true;
       S.busyKeys[bkey] = false;
-      try { body.innerHTML = (window.marked ? marked.parse(full) : esc(full)); }
+      try { body.innerHTML = SafeMarkdown.render(full); }
       catch (e) { body.innerHTML = esc(full); }
       // 免责声明由后端在正文之后统一附加并计入落盘，前端不再重复追加（避免一次解读出现多条声明）。
       // 用 .done 作为「流结束」信号，供测试与追问定位。
@@ -3416,6 +3507,8 @@
     loadProfile();
   }
   function loadProfile() {
+    var stage = stageEl();
+    var ticket = requestGate.begin("profile:load", stage);
     var ap = pfAuth();
     var apP = "id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token);
     var listUrl = "/api/history/list?" + ap + "&limit=60" +
@@ -3427,11 +3520,13 @@
       fetch("/api/profile/get?" + apP).then(function (r) { return r.json(); }),
       fetch("/api/memory/list?" + ap).then(function (r) { return r.json(); })
     ]).then(function (res) {
+      if (!requestGate.isCurrent(ticket)) return;
       pfState.items = (res[1] && res[1].items) || [];
       pfState.dates = (res[0] && res[0].dates) || [];
       pfState.memories = (res[3] && res[3].items) || [];
       paintProfile(res[0] || {}, res[1] || {}, res[2] || {});
     }).catch(function (e) {
+      if (!requestGate.isCurrent(ticket)) return;
       var body = $("#pf-body");
       if (body) body.innerHTML = '<p style="color:var(--cinnabar)">加载失败：' + esc(e.message) + '</p>';
     });
@@ -3931,18 +4026,22 @@
       card.dataset.hbox = id;
       // 追问已合并进这一条：在同一张详情卡里按时间正序铺出「原问题 + 各轮追问」的完整对话，
       // 不再让追问散落成多条历史。每轮之间用细分隔线区分。
+      var incomplete = it.completion_status && it.completion_status !== "completed";
       var chain = '<p><b>问：</b>' + esc(it.question) + '</p><hr/>' +
-        (window.marked ? marked.parse(it.answer) : esc(it.answer));
+        (incomplete ? '<p class="p-err">本次生成未完成，仅作留痕，不作为成功答案回放。</p>' : '') +
+        SafeMarkdown.render(it.answer);
       (it.followups || []).forEach(function (fu) {
         chain += '<div class="pf-hist-fu">' +
           '<p><b>追问：</b>' + esc(fu.question) + '</p>' +
-          (window.marked ? marked.parse(fu.answer) : esc(fu.answer)) + '</div>';
+          (fu.completion_status && fu.completion_status !== "completed" ?
+            '<p class="p-err">本次追问未完成，仅作留痕。</p>' : '') +
+          SafeMarkdown.render(fu.answer) + '</div>';
       });
       card.innerHTML = '<div class="p-ai-head"><span class="dot"></span>历史解读 · ' + esc(it.ts) + '</div>' +
         '<div class="p-ai-body">' + chain + '</div>';
       $("#pf-body").appendChild(card);
       // 小字灰色备注放在追问条内部（输入框上方），不再紧跟免责声明、避免像答案的一部分。
-      attachFollow(card, id, followNote(it.feature));
+      if (!incomplete) attachFollow(card, id, followNote(it.feature));
       card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
   }
@@ -4495,15 +4594,19 @@
   }
   function zwHoro(retried) {
     var st = zwS();
-    if (!st.id) return Promise.resolve();
-    return fetch("/api/horoscope?id=" + encodeURIComponent(st.id) + "&year=" + st.year)
+    if (!st.id) return Promise.resolve(false);
+    var chartId = st.id, year = st.year;
+    var ticket = requestGate.begin("ziwei:horoscope", st);
+    function isCurrentHoro() {
+      return requestGate.isCurrent(ticket) && zwS() === st && st.id === chartId && st.year === year;
+    }
+    return fetch("/api/horoscope?id=" + encodeURIComponent(chartId) + "&year=" + year)
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d.ok) { st.horo = d.horoscope; return; }
+        if (!isCurrentHoro()) return false;
+        if (d.ok) { st.horo = d.horoscope; return true; }
         st.horo = null;
-        // 缓存的盘 id 失效（服务重启 / 记录过期）：清缓存后按档案重排一次，保留当前视图。
-        // 必须限一次：重排会生成新 id，若运算接口持续失败，旧逻辑会无限重排、
-        // 结果区一直停在「正在起盘」，任何解读/追问都无从谈起。
+        // 缓存的盘 id 失效：只允许当前盘重建一次；旧盘失败不得触发现盘重排。
         if (!retried && st.birth && !st._horoRebuilt) {
           st._horoRebuilt = true;
           try { sessionStorage.removeItem(ZW_STORE); } catch (e) { warn("清理紫微会话缓存失败", e); }
@@ -4511,13 +4614,19 @@
           return zwStart(st.birth, true, true);
         }
         warn("紫微运限暂不可用，本轮不叠加运限", new Error(d.error || "接口返回失败"));
+        return false;
       })
-      .catch(function (e) { st.horo = null; warn("紫微运限请求失败", e); });
+      .catch(function (e) {
+        if (!isCurrentHoro()) return false;
+        st.horo = null; warn("紫微运限请求失败", e);
+        return false;
+      });
   }
   function zwStart(birth, force, keepView) {
     var wrap = $("#zw-result");
     if (!wrap) return;
     var st = zwS();
+    requestGate.invalidateOwner(st);   // 新盘/重排开始，旧 chart 与 horo 都不得再回写
     var key = zwBirthKey(birth);
     var hit = force ? null : zwStoreGet();
     if (hit && hit.key === key && hit.chart && hit.id) {
@@ -4552,7 +4661,12 @@
       if (birth.minute != null) p.set("minute", String(birth.minute));
       if (birth.know_time != null) p.set("know_time", birth.know_time ? "1" : "0");
     }
+    var chartTicket = requestGate.begin("ziwei:chart", st);
+    function chartCurrent() {
+      return requestGate.isCurrent(chartTicket) && zwS() === st && st.key === key;
+    }
     fetch("/api/chart?" + p.toString()).then(function (r) { return r.json(); }).then(function (d) {
+      if (!chartCurrent()) return false;
       if (!d.ok) throw new Error(d.error || "排盘失败");
       st.chart = d.chart; st.id = d.id;
       // v126：命盘数据存进 Board 对象（真相源）。
@@ -4565,10 +4679,12 @@
       zwStoreSync();
       return zwHoro();
     }).then(function () {
+      if (!chartCurrent()) return;
       zwRender();
       var bar = $(".zw-bar");
       if (bar) bar.scrollIntoView({ behavior: "smooth", block: "start" });
     }).catch(function (e) {
+      if (!chartCurrent()) return;
       wrap.innerHTML = '<p class="p-err" style="text-align:center">' + esc(e.message || "排盘失败") + '</p>';
       var fw = $("#zw-form-wrap"); if (fw) fw.style.display = "";
     });
@@ -4624,8 +4740,9 @@
     };
     // 登录态：始终以档案出生信息为准（与八字一致），不再让缓存抢先决定走哪条路径
     if (S.profile) {
-      fetch("/api/profile/get?id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token))
-        .then(function (r) { return r.json(); }).then(function (d) {
+      profileRequest(stageEl(), "profile:ziwei")
+        .then(function (d) {
+          if (!d) return;
           if (d.ok && d.profile && d.profile.birth) {
             var b = d.profile.birth;
             var yyyy = b.year, mm = b.month, dd = b.day;
@@ -4733,7 +4850,9 @@
       if (out && containerBusy(out)) { toast("解读进行中，请等完成后再重排"); return; }
       $("#" + pre + "-err").textContent = "";
       calcBtn.disabled = true;
+      var calcTicket = requestGate.begin(feat + ":calc", stageEl());
       fetch("/api/" + feat + "/calc?" + qs).then(function (r) { return r.json(); }).then(function (d) {
+        if (!requestGate.isCurrent(calcTicket)) return;
         calcBtn.disabled = false;
         if (!d.ok) { $("#" + pre + "-err").textContent = d.error || "排盘失败"; return; }
         // 换双人信息 = 新盘：旧轮（解读 + 追问）先平级归档，再重建盘面与提问卡。
@@ -4748,7 +4867,9 @@
         bindAsk();
         calcLabel();
         root.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }).catch(function () { calcBtn.disabled = false; });
+      }).catch(function () {
+        if (requestGate.isCurrent(calcTicket)) calcBtn.disabled = false;
+      });
     }
     calcBtn.onclick = function () {
       var qs = pairQS("#" + pre + "-err");
@@ -4930,8 +5051,10 @@
       var question = $("#ly-q").value.trim();
       if (!question) { toast("请先写下所问之事"); $("#ly-q").focus(); return; }
       $("#ly-err").textContent = "";
+      var calcTicket = requestGate.begin("liuyao:calc", stageEl());
       fetch("/api/liuyao/calc?" + castQS() + "&question=" + encodeURIComponent(question))
         .then(function (r) { return r.json(); }).then(function (d) {
+          if (!requestGate.isCurrent(calcTicket)) return;
           if (!d.ok) { $("#ly-err").textContent = d.error || "起卦失败"; return; }
           var root = $("#ly-result");
           archiveRound(root, question, root.dataset.rk);
@@ -4951,6 +5074,7 @@
           };
           root.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }).catch(function (e) {
+          if (!requestGate.isCurrent(calcTicket)) return;
           warn("六爻起卦请求失败", e);
           $("#ly-err").textContent = "起卦失败：网络或服务异常，请重试";
         });
@@ -5126,31 +5250,34 @@
       if (!question) { toast("请先写下所问之事"); $("#qm-q").focus(); return; }
       $("#qm-err").textContent = "";
       var method = segVal($("#qm-method")) || "chaibu";
+      var yearNa = $("#qm-na-on").checked ? $("#qm-na").value : "";
+      var yongShen = $("#qm-ys-on").checked ? $("#qm-ys").value : "";
       var qs = "method=" + method;
-      if ($("#qm-na-on").checked) qs += "&year_na=" + encodeURIComponent($("#qm-na").value);
-      if ($("#qm-ys-on").checked && $("#qm-ys").value) qs += "&yongshen=" + encodeURIComponent($("#qm-ys").value);
+      if (yearNa) qs += "&year_na=" + encodeURIComponent(yearNa);
+      if (yongShen) qs += "&yongshen=" + encodeURIComponent(yongShen);
       var when = "";
       if ($("#qm-when-on").checked) {
         when = dateTimeCollect("qmt").when;
         if (!when) { toast("请选择起局时间"); return; }
         qs += "&when=" + encodeURIComponent(when);
       }
+      var calcTicket = requestGate.begin("qimen:calc", stageEl());
       fetch("/api/qimen/calc?" + qs + "&question=" + encodeURIComponent(question))
         .then(function (r) { return r.json(); }).then(function (d) {
+          if (!requestGate.isCurrent(calcTicket)) return;
           if (!d.ok) { $("#qm-err").textContent = d.error || "起局失败"; return; }
           var root = $("#qm-result");
           archiveRound(root, question, root.dataset.rk);
           root.innerHTML = renderQimenResult(d);
           // 轮次身份 = 起局时刻 + 定局口径 + 实际局数/状态 + 年命/用神；同问题重新起局会成新一轮
           var qmRk = "qimen|" + d.when + "|" + method + "|" + d.ju_jieqi + d.ju + "|" + d.dingju_state +
-            "|" + ($("#qm-na-on").checked ? $("#qm-na").value : "") +
-            "|" + ($("#qm-ys-on").checked ? $("#qm-ys").value : "");
+            "|" + yearNa + "|" + yongShen;
           root.dataset.rk = qmRk;
           // 起局时刻必须回传 calc 实际使用的 d.when：否则用户未勾选指定时间时，
           // deduce 会按「此刻」另起一局，AI 解读的盘与屏幕上看到的盘可能不同。
           var lock = "method=" + method +
-            ($("#qm-na-on").checked ? "&year_na=" + encodeURIComponent($("#qm-na").value) : "") +
-            ($("#qm-ys-on").checked && $("#qm-ys").value ? "&yongshen=" + encodeURIComponent($("#qm-ys").value) : "") +
+            (yearNa ? "&year_na=" + encodeURIComponent(yearNa) : "") +
+            (yongShen ? "&yongshen=" + encodeURIComponent(yongShen) : "") +
             "&when=" + encodeURIComponent(d.when || "");
           // v126：局盘数据存进 Board 对象（真相源），DOM 只是投影。
           putBoard("qimen", qmRk, d, { lock: lock, method: method }, d.when);
@@ -5158,11 +5285,13 @@
             var q = $("#qm-q").value.trim();
             if (!q) { toast("请先写下所问之事"); return; }
             if (q !== question) { toast("问题已更改，请重新起局"); return; }
+            // 本轮 params 固定为发起时快照，不用此后改动的开关值。
             if (requireLogin()) return;
             streamAI("qimen", lock + "&q=" + encodeURIComponent(q) + authParam(), q, root, root.dataset.rk);
           };
           root.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }).catch(function (e) {
+          if (!requestGate.isCurrent(calcTicket)) return;
           warn("奇门起局请求失败", e);
           $("#qm-err").textContent = "起局失败：网络或服务异常，请重试";
         });
@@ -5373,17 +5502,8 @@
     var p = null;
     try { p = e.newValue ? JSON.parse(e.newValue) : null; } catch (err) { warn("跨标签页登录态解析失败，忽略本次同步", err); }
     if (JSON.stringify(p) === JSON.stringify(S.profile)) return;
-    var wasLogged = !!S.profile;
-    S.profile = p && p.id && p.token ? { id: p.id, token: p.token, name: p.name } : null;
-    var changed = wasLogged !== !!S.profile;
-    if (changed) {
-      if (!S.profile) clearUserData();   // 他处退出：同步清空本地缓存
-      else dropStages();                  // 他处登录：清掉未登录态舞台，避免残留门禁
-    }
-    renderUser();
-    // 同步视图：个人中心刷新统计；登录态切换时强制重建当前页（含门禁 / 档案带入）
-    if (changed && S.feature === "profile") renderProfile();
-    else if (changed) navigate(S.feature, true);
+    // 与登录、退出走同一个入口：比较账号 id，A→B 也必须清空 A 的会话与弹层。
+    setProfile(p, { fromStorage: true });
   });
 
   renderUser();

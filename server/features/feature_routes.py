@@ -78,10 +78,12 @@ async def common_params(
     }
 
 
-def _compute(feature: str, compute_fn, params: dict) -> dict | None:
-    """计算并兜住第三方库的裸异常，避免透传成 500。"""
+async def _compute(feature: str, compute_fn, params: dict) -> dict | None:
+    """主线程计算；只有显式 async 的 Node 运限流程才 await，不进线程池。"""
+    import inspect
     try:
-        payload = compute_fn(params)
+        result = compute_fn(params)
+        payload = await result if inspect.isawaitable(result) else result
     except (ValueError, TypeError) as e:
         return {"ok": False, "error": str(e)}
     except Exception as e:
@@ -155,7 +157,7 @@ def _make_calc_and_deduce(feature: str, compute_fn, prompt_builder=None):
     """
     async def calc(p: dict = Depends(common_params)):
         # compute_fn 必须 async 执行：py-iztro 依赖 PythonMonkey，非主线程调用会段错误。
-        payload = _compute(feature, compute_fn, p)
+        payload = await _compute(feature, compute_fn, p)
         if payload is None:
             return {"ok": False, "error": "计算失败"}
         if not payload.get("ok", True):
@@ -171,10 +173,15 @@ def _make_calc_and_deduce(feature: str, compute_fn, prompt_builder=None):
         question = (p.get("q") or "").strip()
         if not question:
             return {"ok": False, "error": "问题不能为空"}
-        # calc 用 question= 起卦，deduce 用 q= 提问；把 q 回填到 question，
-        # 让 compute_fn / 锁盘重算看到同一个问题（fact 的「所问」与检索词才一致）。
+        pid = common.auth(p.get("profile_id"), p.get("token"))
+        if not pid:
+            return {"ok": False, "error": "请先登录后再使用 AI 解读与追问"}
+        if feature == "meihua" and not context.bazi_complete(pid):
+            return {"ok": False, "error": "梅花解卦需结合您的八字命局以提高准确度，请先到「个人中心」补全出生年月日与出生时间（含时辰）。"}
+        # 鉴权通过后才做确定性计算；不能让未登录请求触发排盘/子进程。
+        # calc 用 question= 起卦，deduce 用 q= 提问；统一回填给锁盘重算。
         p["question"] = question
-        payload = _compute(feature, compute_fn, p)
+        payload = await _compute(feature, compute_fn, p)
         if payload is None:
             return {"ok": False, "error": "计算失败"}
         if not payload.get("ok", True):
@@ -185,14 +192,7 @@ def _make_calc_and_deduce(feature: str, compute_fn, prompt_builder=None):
             return {"ok": False, "error": str(exc)}
         _mark_identity(feature, p, payload)
 
-        pid = common.auth(p.get("profile_id"), p.get("token"))
-        if not pid:
-            return {"ok": False, "error": "请先登录后再使用 AI 解读与追问"}
-        if feature == "meihua" and not context.bazi_complete(pid):
-            return {"ok": False, "error": "梅花解卦需结合您的八字命局以提高准确度，请先到「个人中心」补全出生年月日与出生时间（含时辰）。"}
-
-        # 紫微存量记录（老格式 / v128 专属指纹）在首次解读时归一到统一 key，
-        # 之后与其他功能完全一样走 common.dedupe_key + find_cached_entry。
+        # 紫微存量记录（老格式 / v128 专属指纹）在首次解读时归一到统一 key。
         if feature == "ziwei":
             history.migrate_legacy_ziwei(pid)
         key = common.dedupe_key(pid, feature, payload, question)
@@ -226,8 +226,9 @@ def _make_calc_and_deduce(feature: str, compute_fn, prompt_builder=None):
                 excerpts, user_profile=up, history=recent,
             )
 
-        def persist(text: str) -> int:
-            return history.save(pid, feature, question, text, payload, key)
+        def persist(text: str, completion_status: str = "completed") -> int:
+            return history.save(pid, feature, question, text, payload, key,
+                                completion_status=completion_status)
 
         return StreamingResponse(
             common.answer_events(prompt, persist),
@@ -310,4 +311,4 @@ _make_calc_and_deduce("liuyao", calculations.calc_liuyao)
 _make_calc_and_deduce("qimen", calculations.calc_qimen)
 # 紫微与其他功能共用同一套 calc/deduce/dedupe/缓存/落盘链路；
 # 仅 prompt 规则集因十二宫推演体量较大，通过回调插槽接入。
-_make_calc_and_deduce("ziwei", calculations.calc_ziwei, ai.build_ziwei_prompt_from_payload)
+_make_calc_and_deduce("ziwei", calculations.calc_ziwei_async, ai.build_ziwei_prompt_from_payload)

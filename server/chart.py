@@ -1,6 +1,7 @@
 """py-iztro 排盘 + iztro(node) 运限，统一归一化为 camelCase JSON。"""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -47,14 +48,25 @@ def _normalize(obj):
     return obj
 
 
-def _get_horoscope(solar_date: str, time_index: int, gender: str, fix_leap: bool,
-                   date_iso: str | None = None):
-    """调用 node + iztro 获取点查询运限（大限/流年/流月/流日）；date_iso 缺省为今天。"""
-    script = BASE / "server" / "horoscope.js"
-    cmd = [NODE, str(script), solar_date, str(time_index), gender,
-           "true" if fix_leap else "false"]
+def _point_command(solar_date: str, time_index: int, gender: str,
+                   fix_leap: bool, date_iso: str | None = None) -> list[str]:
+    cmd = [NODE, str(BASE / "server" / "horoscope.js"), solar_date,
+           str(time_index), gender, "true" if fix_leap else "false"]
     if date_iso:
         cmd.append(date_iso)
+    return cmd
+
+
+def _mode_command(b: dict, mode: str, arg: str) -> list[str]:
+    return [NODE, str(BASE / "server" / "horoscope.js"), b["date"],
+            str(b["timeIndex"]), b["gender"], "true" if b["fixLeap"] else "false",
+            mode, arg]
+
+
+def _get_horoscope(solar_date: str, time_index: int, gender: str, fix_leap: bool,
+                   date_iso: str | None = None):
+    """同步点查询，供既有脚本/兼容调用；异步请求链路用 get_horoscope_async。"""
+    cmd = _point_command(solar_date, time_index, gender, fix_leap, date_iso)
     try:
         out = subprocess.run(cmd, cwd=str(BASE), capture_output=True, text=True, timeout=20)
         if out.returncode == 0 and out.stdout.strip():
@@ -67,17 +79,8 @@ def _get_horoscope(solar_date: str, time_index: int, gender: str, fix_leap: bool
 
 
 def _get_horoscope_mode(b: dict, mode: str, arg: str) -> dict | None:
-    """调用 node + iztro 获取整年/整月运限。
-
-    历法口径（horoscope.js 内实现）：
-    - 流年以立春为界，附带公历起讫 solarRange；
-    - 流月以节气为界，--ym 返回覆盖整个公历月的 1~2 张流月盘（monthlies）；
-    - --year 额外返回年初尾盘 yearlyTail（1月1日~立春前，属上一流年）；
-    - 大限 range 为虚岁，附带换算后的约公历区间。
-    """
-    script = BASE / "server" / "horoscope.js"
-    cmd = [NODE, str(script), b["date"], str(b["timeIndex"]), b["gender"],
-           "true" if b["fixLeap"] else "false", mode, arg]
+    """同步整年/整月查询，历法口径完全由 horoscope.js 决定。"""
+    cmd = _mode_command(b, mode, arg)
     try:
         out = subprocess.run(cmd, cwd=str(BASE), capture_output=True, text=True, timeout=30)
         if out.returncode == 0 and out.stdout.strip():
@@ -89,18 +92,81 @@ def _get_horoscope_mode(b: dict, mode: str, arg: str) -> dict | None:
     return None
 
 
-def horoscope_for(chart: dict, year: int, month: int | None = None) -> dict | None:
-    """基于已排命盘的出生信息，计算指定年份/月份的运限（立春界流年、节气月流月）。
+async def _run_node_json_async(cmd: list[str], timeout: float, label: str):
+    """异步等待 Node 输出 JSON；只用于独立 sidecar，不承载 PythonMonkey。"""
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=str(BASE),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        if proc.returncode == 0 and out.strip():
+            data = json.loads(out.decode("utf-8", "ignore"))
+            if isinstance(data, dict):
+                return _normalize(data)
+            log.warning("%s返回非对象 JSON", label)
+            return None
+        log.warning("%s返回异常 rc=%s stderr=%s", label, proc.returncode,
+                    err.decode("utf-8", "ignore")[:200])
+    except asyncio.TimeoutError:
+        log.warning("%s超时 %.1fs，终止子进程", label, timeout)
+        if proc is not None and proc.returncode is None:
+            proc.kill()
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=2)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                log.warning("%s超时后子进程回收未完成", label)
+    except asyncio.CancelledError:
+        if proc is not None and proc.returncode is None:
+            proc.kill()
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=2)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                log.warning("%s取消后子进程回收未完成", label)
+        raise
+    except Exception:
+        log.warning("%s调用失败，降级为空", label, exc_info=True)
+    finally:
+        # communicate() 已收走 stdout/stderr；显式关闭 transport，避免取消/超时后
+        # 事件循环关闭才 GC 出 unclosed transport。
+        if proc is not None:
+            try:
+                # communicate() 读到 EOF 不等于 process transport/退出回调已收敛。
+                await asyncio.wait_for(proc.wait(), timeout=2)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                log.warning("紫微运限子进程退出回收异常")
+            transport = getattr(proc, "_transport", None)
+            if transport is not None and not transport.is_closing():
+                transport.close()
+            # 给 BaseSubprocessTransport 一次处理 exit/closed 回调的机会。
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+    return None
 
-    month=None：--year 模式，返回 {decadal, yearly, yearlyTail, lichun}；
-    month 给定：--ym 模式，另含覆盖该公历月的流月盘列表 monthlies。
-    返回结构已抹平为与点查询一致的键（monthly 取第一张盘，monthlyAlt 为第二张）。
-    """
-    b = chart.get("birth") or {}
-    if not b:
-        return None
-    raw = _get_horoscope_mode(b, "--ym" if month else "--year",
-                              f"{year}-{month}" if month else str(year))
+
+async def get_horoscope_async(solar_date: str, time_index: int, gender: str,
+                              fix_leap: bool, date_iso: str | None = None,
+                              timeout: float = 20.0):
+    """异步点查询；等待子进程时可继续处理 SSE 心跳与其他请求。"""
+    return await _run_node_json_async(
+        _point_command(solar_date, time_index, gender, fix_leap, date_iso),
+        timeout, "紫微点查询运限",
+    )
+
+
+async def _get_horoscope_mode_async(b: dict, mode: str, arg: str,
+                                    timeout: float = 30.0) -> dict | None:
+    return await _run_node_json_async(
+        _mode_command(b, mode, arg), timeout, "紫微整年/整月运限",
+    )
+
+
+# calc_ziwei_async 通过此别名等待今日运限；测试可显式替换，不触发同步子进程。
+horoscope_point_async = get_horoscope_async
+
+
+def _shape_horoscope(raw: dict | None) -> dict | None:
     if not raw:
         return None
     horo = {
@@ -118,7 +184,30 @@ def horoscope_for(chart: dict, year: int, month: int | None = None) -> dict | No
     return horo
 
 
-def get_chart(payload) -> dict:
+def horoscope_for(chart: dict, year: int, month: int | None = None) -> dict | None:
+    """同步计算指定年份/月运限（兼容调用与直接测试）。"""
+    b = chart.get("birth") or {}
+    if not b:
+        return None
+    raw = _get_horoscope_mode(b, "--ym" if month else "--year",
+                              f"{year}-{month}" if month else str(year))
+    return _shape_horoscope(raw)
+
+
+async def horoscope_for_async(chart: dict, year: int, month: int | None = None,
+                              timeout: float = 30.0) -> dict | None:
+    """异步计算指定年份/月运限，供 API 与统一 calc/deduce 链路使用。"""
+    b = chart.get("birth") or {}
+    if not b:
+        return None
+    raw = await _get_horoscope_mode_async(
+        b, "--ym" if month else "--year",
+        f"{year}-{month}" if month else str(year), timeout=timeout,
+    )
+    return _shape_horoscope(raw)
+
+
+def get_chart(payload, include_horoscope: bool = True) -> dict:
     if hasattr(payload, "model_dump"):
         d = payload.model_dump()
     elif hasattr(payload, "_asdict"):
@@ -172,7 +261,8 @@ def get_chart(payload) -> dict:
     chart["birth"] = {"date": date_str, "timeIndex": time_index,
                       "gender": gender, "fixLeap": fix_leap}
 
-    horo = _get_horoscope(date_str, time_index, gender, fix_leap)
-    if horo:
-        chart["horoscope"] = horo
+    if include_horoscope:
+        horo = _get_horoscope(date_str, time_index, gender, fix_leap)
+        if horo:
+            chart["horoscope"] = horo
     return chart

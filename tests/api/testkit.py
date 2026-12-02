@@ -41,6 +41,11 @@ class RecordingAI:
         self.prompts.append(prompt)
         yield f"【mock解读{idx}】盘面结论稳定，建议复核关键假设。"
 
+    async def completion_stream(self, prompt: str, timeout: float = 300.0):
+        async for text in self.stream(prompt, timeout):
+            yield {"type": "delta", "text": text}
+        yield {"type": "completed", "status": "completed"}
+
 
 def parse_sse(text: str) -> list[dict]:
     """把 SSE 文本解析成事件字典，[DONE] 记作 {'done': True}。"""
@@ -83,6 +88,7 @@ class ApiTestCase(unittest.TestCase):
         cls.ai_mock = RecordingAI()
         cls.patchers = [
             patch.object(ai, "stream_answer", new=cls.ai_mock.stream),
+            patch.object(ai, "stream_completion_events", new=cls.ai_mock.completion_stream),
             patch.object(feature_common, "_retrieve", return_value=["【mock文献】传统条目摘要"]),
             patch.object(tarot_engine, "retrieve_excerpts", return_value=["【mock牌义】牌名与正逆位"]),
         ]

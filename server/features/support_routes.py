@@ -141,8 +141,9 @@ async def api_history_followup(
     prompt = _followup_prompt(pid, item, question, up, recent)
     payload = item.get("payload") or {}
 
-    def persist(text: str) -> int:
-        history.append_followup(pid, item["id"], question, text, payload)
+    def persist(text: str, completion_status: str = "completed") -> int:
+        history.append_followup(pid, item["id"], question, text, payload,
+                                completion_status=completion_status)
         return item["id"]  # 追问仍指向顶层记录，便于继续追问
 
     return StreamingResponse(

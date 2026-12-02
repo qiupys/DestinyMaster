@@ -50,6 +50,7 @@ function sse(delta, hid) {
   var body = "";
   if (delta) body += 'data: {"delta":' + JSON.stringify(delta) + "}\n\n";
   if (hid) body += 'data: {"hid":' + hid + "}\n\n";
+  body += 'data: {"completed":true,"status":"completed"}\n\n';
   return body + "data: [DONE]\n\n";
 }
 
@@ -342,6 +343,52 @@ function sessionState(page, feature, slot) {
     });
     check(errShown, "G1 非 SSE 错误在卡内显示原因，不留空白卡");
 
+    // ---- G2. SSE 没收到完成事件就 EOF：不得标 done；同轮必须可重试 ----
+    console.log("\n[G2] 断流失败回滚与同轮重试");
+    await page.evaluate(function () { window.ReadingCore.clearAll(); });
+    await page.unroute("**/api/liuyao/deduce*");
+    var retryCalls = 0;
+    await page.route("**/api/liuyao/deduce*", function (route) {
+      retryCalls += 1;
+      if (retryCalls === 1) {
+        route.fulfill({ status: 200, contentType: "text/event-stream",
+          body: 'data: {"delta":"未完成正文"}\n\ndata: [DONE]\n\n' });
+      } else {
+        route.fulfill({ status: 200, contentType: "text/event-stream",
+          body: sse("重试成功正文", 910001) });
+      }
+    });
+    await page.goto(BASE + "/#/liuyao", { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(350);
+    await page.fill("#ly-q", "断流后重试测试");
+    await page.click("#ly-cast");
+    await page.waitForTimeout(350);
+    await page.click("#ly-ask");
+    await page.waitForFunction(function () {
+      var card = document.querySelector("#ly-result .p-ai");
+      return card && (card.classList.contains("done") || card.classList.contains("p-ai-failed"));
+    }, { timeout: 10000 });
+    var failedState = await page.evaluate(function () {
+      var s = window.ReadingCore.session("liuyao");
+      var card = document.querySelector("#ly-result .p-ai");
+      return { done: !!(card && card.classList.contains("done")),
+        failed: !!(card && card.classList.contains("p-ai-failed")),
+        text: card ? card.textContent : "", busy: s.busy, current: s.current };
+    });
+    check(!failedState.done && failedState.failed && !failedState.busy && failedState.current === null,
+      "G2a 无 completed 的 EOF 进入失败态并回滚 Reading", JSON.stringify(failedState).slice(0, 260));
+    check(failedState.text.indexOf("未完整") >= 0,
+      "G2b 失败提示明确要求重试", failedState.text.slice(0, 160));
+    await page.click("#ly-ask");
+    await page.waitForTimeout(800);  // 旧实现会被去重拦截，这里记录实际状态而不是等待永不出现的成功卡。
+    var retryState = await page.evaluate(function () {
+      var s = window.ReadingCore.session("liuyao");
+      return { answer: s.current && s.current.answer, id: s.current && s.current.id,
+        card: document.querySelector("#ly-result .p-ai").classList.contains("p-ai-failed") };
+    });
+    check(retryState.answer && retryState.answer.indexOf("重试成功") >= 0 && retryState.id === 910001 &&
+      retryState.card === false, "G2c 同问题同盘可重试并正确回写", JSON.stringify(retryState));
+
     // ---- I. 紫微：切宫位/切视图不得丢对话（对象与 DOM 投影必须一致） ----
     console.log("\n[I] 紫微切宫位保留解读与追问");
     await page.evaluate(function () { window.ReadingCore.clearAll(); });
@@ -400,17 +447,33 @@ function sessionState(page, feature, slot) {
     // 根因是 preserveOutputs 在新视图不含输出槽时把缓存节点丢弃。用可控慢流复现。
     console.log("\n[I-b] 流式输出中切宫位/切视图保活解读卡");
     await page.evaluate(function () { window.ReadingCore.clearAll(); });
-    await page.unroute("**/api/ziwei/deduce*");
-    await page.route("**/api/ziwei/deduce*", function (route) {
-      // 只发第一段增量后挂住不结束，制造「仍在流式输出」的中间态。
-      route.fulfill({ status: 200, contentType: "text/event-stream",
-        body: 'data: {"delta":"解读第一段"}\n\n' });
-    });
     await page.goto(BASE + "/#/ziwei", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("#zw-plate .zw-pal", { timeout: 12000 });
     await page.click("#zw-plate .zw-pal");
     await page.waitForSelector("#zw-dq", { timeout: 5000 });
     await page.fill("#zw-dq", "流式中切宫位会不会丢？");
+    // 浏览器内可控 ReadableStream：首个 delta 后保持连接打开，直到切视图断言完成才发 completed。
+    await page.evaluate(function () {
+      window.__mockFetchOriginal = window.fetch;
+      window.fetch = function (input) {
+        var url = typeof input === "string" ? input : input.url;
+        if (url.indexOf("/api/ziwei/deduce") < 0) {
+          return window.__mockFetchOriginal.apply(null, arguments);
+        }
+        var encoder = new TextEncoder();
+        return Promise.resolve(new Response(new ReadableStream({
+          start: function (controller) {
+            controller.enqueue(encoder.encode('data: {"delta":"解读第一段"}\n\n'));
+            window.__finishMockStream = function () {
+              controller.enqueue(encoder.encode(
+                'data: {"hid":400099}\n\n' +
+                'data: {"completed":true,"status":"completed"}\n\ndata: [DONE]\n\n'));
+              controller.close();
+            };
+          }
+        }), { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+      };
+    });
     await page.click("#zw-dask");
     await page.waitForFunction(function () {
       var c = document.querySelector("#zw-d-ai-out .p-ai .p-ai-body");
@@ -453,6 +516,15 @@ function sessionState(page, feature, slot) {
     });
     check(backHome.hasCard && backHome.text.indexOf("解读第一段") >= 0,
       "I-b3 切回本命视图后解读卡归位到宫位槽", JSON.stringify(backHome).slice(0, 100));
+    await page.evaluate(function () {
+      if (window.__finishMockStream) window.__finishMockStream();
+      window.fetch = window.__mockFetchOriginal;
+    });
+    await page.waitForSelector("#zw-d-ai-out .p-ai.done", { timeout: 10000 });
+    var completedState = await sessionState(page, "ziwei", "zw-d");
+    check(completedState.current && completedState.current.id === 400099 &&
+      completedState.current.answer.indexOf("解读第一段") >= 0,
+      "I-b4 切视图后补发 completed 可正常完成", JSON.stringify(completedState));
 
     // ---- J. 多对话：换卦换问题归档、同问题同卦去重 ----
     console.log("\n[J] 多对话轮次与 rk+question 严格身份");

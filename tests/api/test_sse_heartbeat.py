@@ -30,7 +30,8 @@ class TestSSEHeartbeat(unittest.IsolatedAsyncioTestCase):
             nonlocal closed
             try:
                 async for chunk in slow_stream(prompt):
-                    yield chunk
+                    yield {"type": "delta", "text": chunk}
+                yield {"type": "completed", "status": "completed"}
             finally:
                 closed = True
 
@@ -38,9 +39,9 @@ class TestSSEHeartbeat(unittest.IsolatedAsyncioTestCase):
         original = common.SSE_PING_SECONDS
         common.SSE_PING_SECONDS = 0.01
         try:
-            with mock.patch.object(common.ai, "stream_answer", tracked_stream):
+            with mock.patch.object(common.ai, "stream_completion_events", tracked_stream):
                 frames = [frame async for frame in common.answer_events(
-                    "prompt", lambda text: saved.append(text) or 366)]
+                    "prompt", lambda text, completion_status="completed": saved.append(text) or 366)]
         finally:
             common.SSE_PING_SECONDS = original
 
@@ -71,8 +72,8 @@ class TestSSEHeartbeat(unittest.IsolatedAsyncioTestCase):
         original = common.SSE_PING_SECONDS
         common.SSE_PING_SECONDS = 0.01
         try:
-            with mock.patch.object(common.ai, "stream_answer", never_stream):
-                gen = common.answer_events("prompt", lambda text: 1)
+            with mock.patch.object(common.ai, "stream_completion_events", never_stream):
+                gen = common.answer_events("prompt", lambda text, completion_status="completed": 1)
                 task = asyncio.ensure_future(gen.__anext__())
                 await asyncio.wait_for(started.wait(), 1)
                 frames = [await task]

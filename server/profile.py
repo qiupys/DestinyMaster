@@ -34,37 +34,10 @@ def db() -> sqlite3.Connection:
     if _conn is None:
         _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         _conn.row_factory = sqlite3.Row
-        _conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS profiles (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT UNIQUE NOT NULL,
-                pass_hash TEXT NOT NULL,
-                salt TEXT NOT NULL,
-                token TEXT NOT NULL,
-                birth TEXT NOT NULL,
-                compressed_until INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                profile_id INTEGER NOT NULL,
-                chart_id TEXT,
-                ts TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                compressed INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX IF NOT EXISTS idx_msg_profile ON messages(profile_id, compressed);
-            CREATE TABLE IF NOT EXISTS summaries (
-                profile_id INTEGER PRIMARY KEY,
-                content TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            """
-        )
-        _conn.commit()
-        _ensure_profile_columns()
+        # 全部表/索引的建表与 legacy 补列只在连接首次建立时执行；
+        # history/memory 的热路径函数不再重复跑 DDL 与 PRAGMA。
+        import db_schema
+        db_schema.ensure(_conn)
     return _conn
 
 
@@ -427,6 +400,7 @@ def admin_delete(name: str) -> dict:
     c.execute("DELETE FROM messages WHERE profile_id=?", (uid,))
     c.execute("DELETE FROM summaries WHERE profile_id=?", (uid,))
     c.execute("DELETE FROM feature_history WHERE profile_id=?", (uid,))
+    c.execute("DELETE FROM personal_memory WHERE profile_id=?", (uid,))
     c.execute("DELETE FROM profiles WHERE id=?", (uid,))
     c.commit()
     return {"ok": True}

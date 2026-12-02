@@ -16,15 +16,16 @@
 浏览器（单页门户）
   │  HTTP
   ▼
-Web 层  web/index.html + portal.js + portal.css
-  │  hash 路由 + SSE 流式解读
+Web 层  web/index.html + markdown.js + portal.js + portal.css
+  │  hash 路由 + SSE 流式解读 + SafeMarkdown 消毒
   ▼
 FastAPI  server/
-  ├─ main.py          档案、紫微排盘/运限数据层、紫微 AI 推演入口
+  ├─ main.py          档案、紫微排盘/运限数据层、统一 AI 路由挂载
   ├─ feature_api.py   兼容门面（对外 router / _with_disclaimer）
-  ├─ features/        十一功能分层 API：公共能力 / 上下文 / 计算 / 路由 / 历史记忆
-  ├─ 各功能引擎       bazi / marriage / ziwei / meihua / liuyao / qimen / tarot / astrology / huangli
-  ├─ ai.py            prompt 装配 + 统一流式输出 + 免责
+  ├─ features/        全功能分层 API：公共能力 / 上下文 / 计算 / 路由 / 历史记忆
+  ├─ 各功能引擎       bazi / marriage / chart + horoscope.js / meihua / liuyao / qimen / tarot / astrology / huangli
+  ├─ ai.py            prompt 装配 + 结构化流事件 + 免责
+  ├─ db_schema.py     SQLite 连接级 schema 迁移
   └─ rag_kb.py / rag  知识库检索
   ▼
 SQLite  用户档案 + 全功能历史（含追问链）
@@ -36,7 +37,7 @@ SQLite  用户档案 + 全功能历史（含追问链）
 
 - **计算层（各功能特有）**：八字/梅花/塔罗/占星/黄历等走 `features/feature_routes.py` 的 `calc` 工厂（占星由 `astrology.py` 用 pyswisseph 计算完整本命盘，需出生地经纬度）；紫微保留 `/api/chart` 排盘数据层（命盘是有状态的大对象）。
 - **prompt 层**：`ai.build_prompt`（五功能通用铁律 + `FEATURE_GUIDES` 专属规则）；紫微走 `ai.prepare_ziwei` + `ai.build_ziwei_prompt`（`prompt.py` 维护大限/流年/历法对齐法则）——两者都由 `ai.py` 统一导出。
-- **流与落盘**：全部经 `ai.stream_answer` 流式输出，`features.common.with_disclaimer` 统一附加免责，落盘到 `feature_history`（带 `hid`）。
+- **流与落盘**：全部经 `ai.stream_completion_events` 输出结构化事件，SSE 只允许 `completed:true` 记为完整答案，`features.common.with_disclaimer` 统一附加免责，落盘到 `feature_history`（带 `hid`）。
 - **追问层**：全部经 `/api/history/followup`，用落盘 payload 重建盘面事实，无需内存会话。
 - **RAG**：八字/梅花/塔罗/占星/黄历用 `rag_kb`（FateMaster + zhouyi.cc + 占星通识语料）；紫微用 `rag`（iztro-learn 语料）。
 - **个人约束注入**：梅花解卦**强制**引入档案八字（未补全出生信息则拦截并引导补全）；塔罗可勾选「结合我的太阳星座」（由档案生日换算）。注入文本存进 payload，追问时原样复用，保证前后口径一致；开关状态纳入去重 key。
@@ -91,6 +92,9 @@ destiny-master/
 │  ├─ feature_api.py       # 兼容门面：router / _with_disclaimer
 │  ├─ features/            # common / context / calculations / feature_routes / support_routes
 │  ├─ astrology.py         # 占星本命盘（Swiss Ephemeris）
+│  ├─ horoscope.js        # iztro + lunar-javascript：立春/节气界运限 sidecar
+│  ├─ db_schema.py         # SQLite schema 连接级一次迁移
+│  ├─ asset_check.py       # 运行资产 sha256 自检（缺失即终止启动）
 │  ├─ bazi.py              # 八字：四柱、大运、四柱反查
 │  ├─ meihua.py            # 梅花：本卦 / 互卦 / 变卦
 │  ├─ tarot.py             # 塔罗：牌阵与牌位
@@ -101,10 +105,28 @@ destiny-master/
 ├─ web/                    # 前端
 │  ├─ index.html           # 站点根入口 = 门户（版本号在这里 bump）
 │  ├─ portal.js / portal.css   # 门户逻辑与样式（八/紫微/梅花/塔罗/黄历）
-│  └─ *.json               # 静态数据（塔罗牌义等）
+│  ├─ markdown.js          # marked 解析后的 DOM 白名单消毒，唯一 AI 正文显示边界
+│  └─ vendor/marked.min.js # marked 12.0.2，本地静态资产
 ├─ docs/kb/                # 知识库素材（RAG），按领域分目录
 └─ tools/                  # 抓取/预处理脚本
 ```
+
+## 本地启动与验证
+
+已验证环境：Python **3.13**、Node **20/22**。Python 依赖与 Node 依赖分别在 `requirements.txt`、`package-lock.json` 固定；不要用系统全局 `pip` 覆盖隔离环境。
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+npm ci --ignore-scripts
+.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8899 --app-dir server
+```
+
+- `server/horoscope.js` 与 `web/vendor/marked.min.js` 是**入库运行资产**，还有 `server/asset_check.py` 的哈希自检。故意删除或改坏文件时，服务入口会明确启动失败，不在推演时静默丢目标运限。
+- 根目录 `node_modules` 由 `npm ci` 本地生成，不入库；可用环境变量 `ZIWEI_NODE` 指定 Node 可执行文件。
+- `codebuddy` CLI 仅在真实 AI 生成时需要；纯 API/浏览器回归全程 mock AI，不需要模型密钥，不应启动真实 CLI。
+- 数据库随使用生成，首次连接自动执行 `server/db_schema.py`，旧库可幂等迁移。
+- 一条命令跑完整回归：`node tests/js/run_matrix.js`。Playwright 可用 `NODE_PATH` 指向本机测试依赖；运行前先确认 8899 端口未被旧服务占用。
 
 ### 移动端适配约定（≤700px / ≤900px 两档）
 
@@ -123,7 +145,7 @@ destiny-master/
 | GET | `/api/chart` | 紫微排盘（date / timeIndex / gender / calendar；`save=1` 才写回档案） |
 | GET | `/api/horoscope` | 运限（大限、流年） |
 | GET | `/api/{feature}/calc` | 各功能排盘：bazi / bazi_marriage / ziwei_marriage / meihua / liuyao / qimen / tarot / astrology / huangli（`save=1` 才写回档案）；占星额外传 lat/lon/tz/place + country/province/city，紫微用 `/api/chart` |
-| GET | `/api/{feature}/deduce` | 全功能统一 AI 解读入口（紫微另有 `/api/deduce`），SSE 流式；登录用户落盘后回传 `{"hid": id}` 供追问。塔罗 `use_star=1` 注入档案星座，黄历 `use_bazi=1` 注入档案八字；梅花强制注入档案八字 |
+| GET | `/api/{feature}/deduce` | 全功能统一 AI 解读入口（含 `ziwei`，无独立 `/api/deduce`），SSE 流式；完成发 `completed:true`，失败为独立 `error + completed:false`，登录用户完整完成后回传 `{"hid": id}` 供追问。塔罗 `use_star=1` 注入档案星座，黄历 `use_bazi=1` 注入档案八字；梅花强制注入档案八字 |
 | GET | `/api/history/followup` | 全功能统一追问：带 `id`(hid) + 问题，另存新记录并回传新 hid |
 | GET | `/api/bazi/pillars_to_date` | 四柱反查公历日期 |
 | GET | `/api/huangli/month` | 黄历月视图 |

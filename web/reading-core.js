@@ -236,7 +236,8 @@
     return f;
   };
 
-  Reading.prototype.toJSON = function () {
+  Reading.prototype.toJSON = function (options) {
+    options = options || {};
     var fus = [];
     for (var i = 0; i < this.followups.length; i++) {
       var f = this.followups[i];
@@ -244,12 +245,18 @@
     }
     var persons = [];
     for (var k = 0; k < this.persons.length; k++) persons.push(this.persons[k].toJSON());
-    return {
+    var out = {
       id: this.id, feature: this.feature, question: this.question, rk: this.rk,
       answer: this.answer, followups: fus, persons: persons,
       board: this.board ? this.board.toJSON() : null,
       status: this.status, ts: this.ts
     };
+    // Session 快照统一从 boards 仓库回填；独立 Reading JSON 仍保留完整盘面，兼容原接口。
+    if (options.boardRef) {
+      delete out.board;
+      out.boardKey = options.boardKey || (this.board && this.board.roundKey) || "";
+    }
+    return out;
   };
 
   Reading.fromJSON = function (o) { return new Reading(o); };
@@ -348,6 +355,15 @@
     return this.current;
   };
 
+  /* 失败回滚：仅作废传入的未完成 current，保留盘面供同轮重试。
+     已成功/归档/另一轮 Reading 不受迟到的失败回调影响。 */
+  ReadingSession.prototype.abort = function (reading) {
+    if (!reading || reading !== this.current || reading.id) return null;
+    this.current = null;
+    this.busy = false;
+    return reading;
+  };
+
   /* 归档当前轮：移到 archived 顶部，清 current */
   ReadingSession.prototype.archive = function () {
     if (!this.current) return null;
@@ -360,16 +376,42 @@
   };
 
   ReadingSession.prototype.toJSON = function () {
-    var arcs = [];
-    for (var i = 0; i < this.archived.length; i++) arcs.push(this.archived[i].toJSON());
+    // v148：Board 正文按对象身份只写一次；多个 rk 别名与 Reading 引用都只保存键。
+    // 运行时仍共享冻结 Board 实例，这里只消除持久化重复，不引入第二份状态。
     var boards = {};
-    Object.keys(this.boards).forEach(function (roundKey) { boards[roundKey] = this.boards[roundKey].toJSON(); }, this);
+    var boardAliases = {};
+    var emitted = new WeakMap();
+    var anonymousSerial = 0;
+    function storeBoard(board, fallbackKey) {
+      if (!board) return "";
+      if (emitted.has(board)) return emitted.get(board);
+      var boardKey = board.roundKey || fallbackKey || "";
+      // 外部手工构造的无键 Board 也不能因引用化丢数据；该键仅服务本次持久化，不参与 rk/去重。
+      if (!boardKey) { anonymousSerial += 1; boardKey = "board|anonymous-" + anonymousSerial; }
+      if (!boards[boardKey]) boards[boardKey] = board.toJSON();
+      emitted.set(board, boardKey);
+      return boardKey;
+    }
+    Object.keys(this.boards).forEach(function (roundKey) {
+      var canonicalKey = storeBoard(this.boards[roundKey], roundKey);
+      if (canonicalKey && canonicalKey !== roundKey) boardAliases[roundKey] = canonicalKey;
+    }, this);
+    function serializeReading(reading) {
+      if (!reading) return null;
+      var boardKey = storeBoard(reading.board, reading.rk || "");
+      return reading.toJSON({ boardRef: true, boardKey: boardKey });
+    }
+    var arcs = [];
+    for (var i = 0; i < this.archived.length; i++) arcs.push(serializeReading(this.archived[i]));
+    var latestBoardKey = storeBoard(this.latestBoard, this.boardRk || "");
     return {
+      storageVersion: 2,
       feature: this.feature, slot: this.slot,
-      current: this.current ? this.current.toJSON() : null,
+      current: serializeReading(this.current),
       archived: arcs, busy: false,               // 快照恢复时不可能是 streaming
-      lastQ: this.lastQ, boardRk: this.boardRk, boards: boards,
-      latestBoard: this.latestBoard ? this.latestBoard.toJSON() : null
+      lastQ: this.lastQ, boardRk: this.boardRk,
+      boards: boards, boardAliases: boardAliases,
+      latestBoardKey: latestBoardKey
     };
   };
 
@@ -380,20 +422,30 @@
     Object.keys(storedBoards).forEach(function (roundKey) {
       s.boards[roundKey] = Board.fromJSON(storedBoards[roundKey]);
     });
-    s.current = o.current ? Reading.fromJSON(o.current) : null;
+    // v148 别名：指向同一冻结 Board 实例，恢复后 getBoard(旧 rk) 仍可用且不复制正文。
+    var storedAliases = o.boardAliases || {};
+    Object.keys(storedAliases).forEach(function (roundKey) {
+      var canonicalKey = storedAliases[roundKey];
+      if (s.boards[canonicalKey]) s.boards[roundKey] = s.boards[canonicalKey];
+    });
+    function restoreReading(raw) {
+      var r = Reading.fromJSON(raw);
+      var boardKey = raw.boardKey || "";
+      // 新格式：按 boardKey 回填（优先级高于 r.rk，bindBoardToRound 的别名键不是 boardKey）。
+      if (boardKey && s.boards[boardKey]) r.board = s.boards[boardKey];
+      // 旧格式：内嵌 board 已在 Reading.fromJSON 恢复；没有内嵌时再按 rk 回填。
+      else if (!r.board && r.rk && s.boards[r.rk]) r.board = s.boards[r.rk];
+      return r;
+    }
+    s.current = o.current ? restoreReading(o.current) : null;
     var arcs = o.archived || [];
-    for (var i = 0; i < arcs.length; i++) {
-      var r = Reading.fromJSON(arcs[i]);
-      // 老快照的归档轮没有 board 字段：从仓库按 rk 回填（有则回填，无则留空）
-      if (!r.board && r.rk && s.boards[r.rk]) r.board = s.boards[r.rk];
-      s.archived.push(r);
-    }
-    if (s.current && !s.current.board && s.current.rk && s.boards[s.current.rk]) {
-      s.current.board = s.boards[s.current.rk];
-    }
+    for (var i = 0; i < arcs.length; i++) s.archived.push(restoreReading(arcs[i]));
     s.lastQ = o.lastQ || "";
     s.boardRk = o.boardRk || "";
-    s.latestBoard = o.latestBoard ? Board.fromJSON(o.latestBoard) : null;
+    // 新格式只存键；旧格式仍有完整 latestBoard，必须原样兼容。
+    if (o.latestBoardKey) s.latestBoard = s.boards[o.latestBoardKey] || s.boards[s.boardRk] || null;
+    else if (o.latestBoard) s.latestBoard = Board.fromJSON(o.latestBoard);
+    else if (s.boardRk && s.boards[s.boardRk]) s.latestBoard = s.boards[s.boardRk];
     return s;
   };
 

@@ -7,7 +7,7 @@
 
 ```
 server/
-  main.py           FastAPI 入口；档案、紫微排盘/运限数据层、紫微 deduce（SSE）
+  main.py           FastAPI 入口；档案、紫微排盘/运限数据层、挂载统一功能路由
   feature_api.py    兼容门面：对外暴露 router / _with_disclaimer，内部转发到 features/
   features/         全功能 API 分层（见下方模块边界）
   ai.py             prompt 装配（build_prompt / build_ziwei_prompt）+ stream_answer + 免责
@@ -18,13 +18,18 @@ server/
   rag.py            紫微语料检索（iztro-learn）
   rag_kb.py         其他九领域语料检索（docs/kb）
   bazi.py / marriage.py / chart.py / deduce.py
+  horoscope.js     Node sidecar：iztro + lunar-javascript 运限（立春/节气界）
+  db_schema.py     SQLite schema 连接级一次迁移（历史/记忆/档案/索引）
+  asset_check.py   horoscope.js 与 marked 的 sha256 启动自检
   meihua.py / liuyao.py / qimen.py / tarot.py / astrology.py / huangli.py
 web/
   index.html        单页入口（版本号在这里 bump）
   reading-core.js   AI 解读统一对象模型（纯数据、可 node 单测）：Person/Reading/ReadingSession + 功能注册表
   portal.js         前端视图层：hash 路由、组件模板、盘面渲染、SSE 渲染；解读状态一律经对象模型
   portal.css        设计系统 token + 原子组件层 + 功能样式
-  *.json            静态数据（塔罗牌义等）
+  request-gate.js   账号代次 + scope 最新请求 + owner 的异步落地门闩
+  markdown.js      唯一 AI Markdown 显示边界：marked 解析 + DOM 白名单消毒
+  vendor/marked.min.js  marked 12.0.2（入库静态资产，startup hash 自检）
 docs/kb/<domain>/    RAG 语料（九领域）
 docs/iztro-learn/    紫微语料
 tools/               语料抓取/预处理脚本
@@ -56,19 +61,24 @@ tests/
 calc（确定性计算，出盘面/牌面/卦面）
   → fact / rag_query / rag_extra（引擎产出，可 JSON 落盘）
   → prompt（ai.py 装配 + 个人记忆注入 + RAG 检索）
-  → ai.stream_answer（SSE 流式）
-  → features.common.with_disclaimer（系统统一附加免责，模型不自写）
-  → history.save（落 feature_history，回传 hid）
+  → ai.stream_completion_events（delta / completed / failed 结构化事件）
+  → features.common.answer_events（SSE + 15s ping + 完成判定）
+  → history.save（completed 才可缓存；partial/failed 只留痕）
+  → features.common.with_disclaimer（仅成功正文；免责由系统附加）
   → /api/history/followup（追问，用 payload 重建盘面）
 ```
 
-- 紫微保留 `/api/chart` + `/api/horoscope` 排盘数据层（命盘是有状态大对象），但推演时把命盘结构化为 `ziwei_data` 存 payload，追问不依赖内存 chart。**服务重启后 CHARTS 清空，deduce 会用登录档案 birth 确定性重建同一张盘**（`_rebuild_session_from_profile`），保证解读不中断。
+- **完成语义**：`[DONE]` 只表示传输结束，不代表模型成功。只有 CLI 明确 `result.subtype=success` 才生成 `completed:true`；超时、错误、无成功 EOF 必须生成 `error` + `completed:false`。前端 EOF 但未收到完成事件一律判失败并允许同轮重试。禁止把错误/超时文本拼进正文或允许其命中缓存。
+- **deduce 顺序**：`q 校验 → 登录鉴权 → 梅花档案门禁 → 确定性计算 → 锁盘 → 去重 → prompt/SSE`。未登录请求不得先触发排盘/子进程；展示用 calc 仍可匿名。
+- **紫微目标运限 fail-closed**：问题解析出目标年/月而 `horoscope_for_async` 返回空时直接报错，不得用静态命盘冒充指定流年/流月解读。`calc_ziwei_async` 先在主线程用 py-iztro 排盘，再异步等待独立 Node 运限；禁止把整个紫微计算 `to_thread`。
+- **运行资产 fail-closed**：`server/asset_check.py` 校验 `server/horoscope.js`、`web/vendor/marked.min.js` 的存在与 sha256，失败终止应用启动；Python/Node 依赖分别固定在 `requirements.txt`、`package-lock.json`。
+- 紫微保留 `/api/chart` + `/api/horoscope` 排盘数据层（命盘是有状态大对象），但推演统一走 `/api/ziwei/calc` + `/api/ziwei/deduce`，把命盘结构化为 `ziwei_data` 存 payload，追问不依赖内存 chart；重启后由请求中的 birth 参数确定性重算，不走独立 deduce 或旧重建路由。
 - 免责声明幂等，deduce / followup / 缓存回放三条路径都带。
 - **所有 AI SSE 必须保活**：`features.common.answer_events` 每 15s 发一个 SSE 注释帧 `: ping`（不是 `data:` 事件，前端忽略），防止模型冷启动/上游拥塞的长首包被中间层判为静默超时。线上 nginx 对 `/api/<feature>/deduce` 与 `/api/history/followup` 都必须 `proxy_read_timeout 300s` + `proxy_buffering off` + `X-Accel-Buffering no`；追问不共享 deduce 的 `limit_conn destiny_aiconn 2`，避免互相挤占。`network error` 先查 nginx error.log 的 `upstream timed out`，再查 429，别先改前端文案。
 
 ## 3. 关键约束（踩过坑，勿回退）
 
-1. **py-iztro / PythonMonkey 非线程安全**：所有调用它的端点必须 `async def`（sync `def` 被 FastAPI 丢线程池会段错误崩 uvicorn，无 traceback）。TestClient 下测紫微也会崩，用真实 HTTP 测。
+1. **py-iztro / PythonMonkey 非线程安全**：所有调用它的端点必须 `async def`（sync `def` 被 FastAPI 丢线程池会段错误崩 uvicorn，无 traceback）。TestClient 下测紫微也会崩，用真实 HTTP 测。独立的 Node `horoscope.js` 不依赖 PythonMonkey，可异步启动并等待；`chart._run_node_json_async` 的超时/取消必须 kill、wait、关闭 transport。
 2. **calc/deduce 锁盘**：塔罗 `deck`、六爻 `deck`、梅花 `upper/lower/moving` 回传后由 deduce 用 `manual` 重建，保证「所见即所解」；合婚 `_pair`、黄历双人 `_p1/_p2` 纳入去重 key。
 3. **轮次身份 rk = 问题 + 确定性盘面**，严格相等才算同轮；任一变化即平级归档。`findAnswered()` 传 rk 必须严格相等。
 4. **共用确定性结果的功能页必须单一 stage**（如老黄历 personal/pair 两 tab 共用一张日历），禁止拆两个 stage 造成重复 DOM id。
@@ -79,10 +89,12 @@ calc（确定性计算，出盘面/牌面/卦面）
 9. **登录态清理彻底**：未登录启动清残留快照；登录主动 `Core.clearAll()`；退出清全部命盘缓存与重绘缓存。别依赖「未登录不能解读」的前提。
 10. **运限失败只重排一次**：`zwHoro()` 失败重试必须一次性（新 chart id 会让它看起来像新请求），否则运算接口持续失败时会无限重排、结果区永远停在「正在起盘」；失败一律 `warn` 留痕。
 11. **测试跟着契约走，不跟着 bug 走**：`tests/contracts.json` 是「功能 × 场景 × 不变量」单一事实源，必须与 `reading-core.js` 的 FEATURES 严格对齐；对象层、API 链路层、浏览器层三套矩阵都从它生成。禁止为新发现的 bug 单独写一个功能专属测试文件——把不变量补进契约，让全部功能一起跑。`test_contract_matrix_guard.py` 会拦截新增功能漏登记、不变量无执行点。链路层禁止 mock 计算引擎（旧 `TestAllFeatures` mock 掉引擎，正好掩盖六爻「所见非所解」）；只 mock AI/RAG 输出。紫微/紫微合婚因 PythonMonkey 线程安全只能在浏览器矩阵走真实 HTTP。变异探针 `test_mutation_probes.js` 把历史 bug 注入临时副本，确认矩阵确实会报警。
-
+12. **请求代次与账号隔离（v146）**：`web/request-gate.js` 是唯一门闩，`begin(scope, owner)` 与 `isCurrent(ticket)` 决定响应能否落地。账号身份只按 id；A→B 与退出登录一样清会话，同账号改名不清。所有 calc/profile/SSE 回调、黄历日期/月历、紫微 chart/horo、快照延时恢复都必须先过门闩；失败回调也不能覆盖新请求。黄历先按旧 feature 归档再切 tab；rk/标题/Board 数据用同一日期快照。门闩不允许进入 dedupe key。
+13. **运行资产、AI 输出与存储热路径（v147）**：`asset_check.assert_runtime_assets` 是启动自检唯一入口；`SafeMarkdown.render` 是 AI Markdown 唯一显示入口，不允许直接 `marked.parse → innerHTML`。`db_schema.ensure` 仅由 `profile.db()` 新连接调用，禁止在每次 history/memory 读写重复 DDL。删号连 `personal_memory` 一起清理。模型适配层与 Node 的超时/取消必须清理子进程与管道；单元测试声称 mock AI 时，必须 patch 被调用的那一层，禁止误启真实 `codebuddy`。
+14. **Session 快照 Board 单仓位（v148）**：`storageVersion:2` 下 `boards` 只存 canonical Board 正文，`boardAliases` 存 rk→canonical key，Reading 只存 `boardKey`，`latestBoardKey` 指向同一仓库。禁止重新内嵌 Reading.board/latestBoard 或按别名复制盘面。孤儿 Board 序列化时必须补入仓库；`Reading.toJSON()` 无参数仍自包含以兼容独立调用；fromJSON 必须同时读旧内嵌格式和新引用格式。运行时 Board 冻结/共享、rk/data-rk、pageEpoch/profileToken 边界不变。
 ## 4. 开发与验证流程
 
-0. **首选一条命令跑全矩阵**：`node tests/js/run_matrix.js`（API 链路矩阵+护栏 → 对象定点单测 → 对象契约矩阵 → 变异探针 → 浏览器高频场景 → 浏览器链路矩阵；已有服务可设 `BASE_URL`）。任何改动都先让它全绿，再考虑手工 E2E。
+0. **首选一条命令跑全矩阵**：`node tests/js/run_matrix.js`（API 链路矩阵+护栏 → Markdown 消毒浏览器 → 请求代次单测 → 对象定点单测 → 对象契约矩阵 → 变异探针 → 请求与账号隔离浏览器回归 → 浏览器高频场景 → 浏览器链路矩阵；已有服务可设 `BASE_URL`）。任何改动都先让它全绿，再考虑手工 E2E。`test_runtime_assets.py` 会真实执行 Node 目标运限；不得用 mock 替代这份真实计算验证。
 1. 本地改代码 → 语法检查（`node --check`、`python -m py_compile`）。
 2. 跑 API 回归（必做，mock AI/引擎，秒级）：`PYTHONPATH=server:. .venv-dev/bin/python -m unittest discover -s tests/api -p 'test_*.py'`。改 prompt/路由/历史/去重时优先补这里的断言。
 3. 跑单元测试：`tests/unit_*.py`（六爻/奇门/合婚/历史等）。本地起 uvicorn（空闲端口）。

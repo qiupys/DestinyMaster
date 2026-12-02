@@ -11,6 +11,40 @@
 
 ---
 
+## v148 (2026-12-02)
+- [refactor][P2] 按真实测量治理快照体积：八字 8 轮快照原来 517KB，Core 占 89.8%，主要重复来自 Reading.board/latestBoard 与别名 boards，而非 HTML。`ReadingSession.toJSON` 升级 `storageVersion:2`：canonical Board 正文只保存一份，`boardAliases` 只存 rk→canonical key，Reading 只留 `boardKey`，latestBoard 改 `latestBoardKey`；WeakMap 按运行时对象身份避免重复深拷贝。
+- [fix] 快照去重边界：未登记 boards 的孤儿 Reading.board 保存时强制收进仓库；rk 与 board.roundKey 不同的绑定别名不回退猜 rk；恢复新快照时 Reading/latestBoard 与仓库共享同一冻结 Board。旧内嵌 board/latestBoard 快照仍可读；无参数 Reading.toJSON 仍返回自包含 Board，不改变公共接口与 Reading.rk/data-rk。
+- [test] 新增 7 项快照回归（格式、别名、共享冻结对象、孤儿 Board、旧格式、独立 JSON、体积阈值），修复前 5 项失败且固定 32 轮前后均 348,420 字节；修复后 32 轮降至 11,855（3.40%）。真实八字 8 轮 517,385→125,008（-75.8%），Core 464,532→72,155，90 条流年数据完整、无内嵌盘面。
+- [test] 最终完整矩阵：API 109（12 项既有安全 skip）、Markdown 9、门闩 14、对象 45、契约 169、变异 4、请求隔离 8、浏览器高频 54、12 功能浏览器链路 161，全部通过。真实 AI 全程 mock，未部署。
+- [docs] 测试方案 `docs/P2_SNAPSHOT_DEDUP_TEST_PLAN.md`、设计 `docs/P2_SNAPSHOT_DEDUP_DESIGN.md`；SOFTWARE_ENGINEERING 加快照单仓位铁律，IMPLEMENTATION 同步。reading-core.js 静态版本 bump v128，CHANGELOG v148。HTML 快照投影重构与 portal.js 拆包留待后续独立批次。
+
+## v147 (2026-12-02)
+- [fix][P0] 恢复并版本化可信运行资产：`server/horoscope.js`（沿既有实现，sha256 bd0ec1…）与 `web/vendor/marked.min.js`（marked 12.0.2，sha256 15fabce…）。新增 `server/asset_check.py`，缺件或 hash 漂移在启动时明确失败。根目录新增 `requirements.txt`、`package.json`、`package-lock.json`；Node 固定 iztro 2.6.2 / lunar-javascript 1.7.7，npm ci 验证可安装，node_modules 不入库。
+- [fix][P0] AI 输出安全：新增 `web/markdown.js`，唯一 `SafeMarkdown.render` 完成 marked 解析 + DOM 白名单消毒；流式、首轮完成、历史与追问四处统一接入。允许表格/列表/粗斜体/安全链接，删除 script/img/iframe/SVG、`on*`、style 与 `javascript:` 链接；marked 缺失走纯文本转义。新增 Chromium 真实 DOM 消毒回归 9 项，已纳入矩阵。
+- [refactor][P1] 紫微等待热路径改为 `asyncio.create_subprocess_exec`：`calc_ziwei_async` 与 `/api/chart`、`/api/horoscope` 只在主线程排盘，异步等待 Node；今日与指定运限可并行。统一工厂 `_compute` 仅对 awaitable 结果 await，不把 PythonMonkey 加进线程池；同步 API 保留兼容。真实 Node 契约固定 `1990-6-15/5/男/2027` → 立春界 2027-02-04～2028-02-03、流年丁未、大限区间与年初尾盘。
+- [fix][P1] SQLite 改为 `db_schema.py` 连接首次建立时一次迁移，兼容旧 history/messages 补列；热路径重复 `_ensure_table` 不再执行 DDL/PRAGMA。增缓存 `(profile_id,feature,dedupe_key,completion_status,id DESC)` 索引；首次 add/update/delete 记忆不依赖先 list，删号一并清 personal_memory。
+- [fix][P1] CLI/Node 超时与取消显式停止进程、等待退出、关闭 transport；管理访问日志彻底不留 query 参数，防止出生日期、性别、经纬度进入管理员日志。red-team 追踪发现旧 `test_legacy_stream_adapter_raises_on_failure` mock 错层会误启真实 CLI，已改为 mock 被调用的字符串流入口；终检不再有真实 CLI/模型调用或 ResourceWarning。
+- [test] 新增 `test_runtime_assets.py`、`test_db_schema.py`、`test_horoscope_async.py`、`test_markdown_safety.js`；既有紫微测试替身适配 async Node，保留原去重/时点/追问断言。新增覆盖资产/真实运限/Markdown/删号/索引/超时清理/慢进程心跳。完整矩阵最终：API 109（12 skip）、Markdown 9、门闩 14、对象 38、契约 169、变异 4、请求隔离 8、浏览器高频 54、浏览器链路 161，全部通过。合成慢子进程测试最大 tick 间隔由同步 784.2ms 降到异步 39.9ms（约 19.7 倍，不能解释为线上 P99）。方案 `docs/P1_RUNTIME_BOUNDARIES_TEST_PLAN.md`，设计 `docs/P1_RUNTIME_BOUNDARIES_DESIGN.md`。
+- [docs] README 补依赖安装、Node sidecar、资产自检、本地启动和验证命令；工程约定/实现说明同步，Portal 前端与 markdown.js 版本 bump v147。未提交、未部署，最终完整矩阵计数见后续验证记录。
+
+## v146 (2026-12-02)
+- [fix][P0] 黄历快速切日出现“标题 11 号、Board 事实 10 号”：`loadDay` 改为发起时日期/功能快照，标题、rk、Board 与分享图同源；`renderCal` 同样用年月快照，旧月/旧日响应不得覆盖新视图。
+- [fix][P0] 黄历个人→双人择日按新 `feat` 归档导致旧轮既不归档也不清对象：`setMode` 先捕获旧 feature 并作废旧日期请求，归档后再切 tab 与新 Board。
+- [fix][P0] 跨标签 A→B 只比较登录布尔值、A 的会话/解读卡残留：`setProfile` 统一按账号 id 切换，`storage` 事件复用同一入口；换号与退出一样清舞台、快照、Core、命盘缓存与弹层，同账号改名保留会话。
+- [fix][P0] A 的档案迟到响应覆盖 B 的 `S.profileBirth`：`loadProfileBirth` 与八字/梅花/占星/紫微/双人导入统一用账号+owner 门闩；旧响应返回 null 并终止本次自动流程。
+- [fix][P0] 紫微旧 chart/旧年份 horo 可覆盖新盘：chart 回调校验 ticket + 紫微状态对象 + chartKey，horo 额外校验 chartId/year；新盘/重排开始主动作废旧 chart/horo。
+- [feat] 新增 `web/request-gate.js`：账号 epoch + scope 最新 ticket + owner 三要素落地校验，纯 UMD 状态可 Node 单测；AI 流、各功能 calc、个人中心加载与快照延时恢复接入。门闩不进入 rk/dedupe key，不改变 Board 与 SSE completed 语义。
+- [test] 新增 `test_request_gate.js`（14 项：同域淘汰、owner、A→B、同账号改名、退出/匿名、主动失效）；新增 `test_request_isolation.js`（8 项：跨标签换号、档案迟到、六爻连点、黄历归档、日期乱序、紫微运限乱序、无 JS 异常）。修复前基线 R1/R2/R3/R4/R5/R6 均可复现，修复后全绿；两个阶段已加入 `run_matrix.js`。完整矩阵最终结果：API 91（12 skip）、门闩 14、对象 38、契约 169、变异 4、请求隔离 8、既有浏览器高频 54、浏览器链路 161，全部通过。
+- [docs] 测试方案 `docs/P0_REQUEST_ISOLATION_TEST_PLAN.md`、设计 `docs/P0_REQUEST_ISOLATION_DESIGN.md`；工程/实现文档同步。request-gate.js / portal.js / index.html bump v146；真实模型与缺失 `horoscope.js` 不在本批验证范围，未部署。
+
+## v145 (2026-12-02)
+- [fix][P0] 流式结果完整性：CLI 适配层区分 delta/completed/failed，只有模型明确 `result.subtype=success` 才算完成；超时、上游错误、无完成信号 EOF 不再拼成正文。`answer_events` 新增 `completed` 线协议，失败/取消有部分文本时仅保存 partial，绝不作为成功答案进入缓存。
+- [fix][P0] `feature_history` 新增 `completion_status`，缓存查询只命中 completed；旧库默认兼容成功记录，并回填既有“推演超时/推演失败”标语为 failed。历史列表/详情返回状态，非完整记录显式标识且不作为成功答案回放。
+- [fix][P0] 前端以 `completed:true` 而非 EOF 判定完成；失败时作废未完成 Reading、保留 Board、允许同问题同盘重试，迟到失败不覆盖新轮；修复对象命中但 DOM 节点不存在时的空引用。
+- [fix][P0] 紫微问题解析出目标年/月但运限计算为空时显式拒绝，不再用静态命盘冒充目标流年解读；deduce 鉴权与梅花档案门禁前移到计算之前，未登录请求不再触发排盘。
+- [test] 新增 `test_stream_integrity.py`（完成/失败/空正文/CLI 分类/缓存门/completion_status/紫微 fail-closed/鉴权顺序）；ReadingCore 增 abort 回滚；浏览器新增断流 EOF→失败→同轮重试场景，紫微慢流改为可控 completed。最终结果 API 91 项（12 skip；含旧库迁移、紫微路由拒绝与空正文）、对象 38、对象契约 169、变异 4、浏览器高频 54、浏览器链路 161 全绿。鉴权前计算 spy、缺失目标运限拒绝、partial 不缓存、无 completed EOF 回滚与同轮重试均有断言；真实模型与缺失 horoscope.js 的正常运限属后续资产恢复验证范围。
+- [docs] 新增测试方案 `docs/P0_RESULT_INTEGRITY_TEST_PLAN.md`、设计 `docs/P0_RESULT_INTEGRITY_DESIGN.md`；同步工程 AI 链路。reading-core.js / portal.js / index.html bump。
+
 ## v144 (2026-11-26)
 - [fix] 追问频繁出现「解读失败：network error」：根因不是并发限制（全天 429 为 0），而是 `/api/history/followup` 漏配 SSE 长读超时，命中常规 `/api/` 的 nginx 默认 60s，模型首包稍慢就被掐断。线上 nginx 增加追问精确 location：`proxy_read_timeout 300s` + `proxy_buffering off` + `X-Accel-Buffering no`，不共享 deduce 的并发 2 额度，避免追问挤占首轮解读。
 - [fix] `features.common.answer_events` 全链路 SSE 加 15s 注释帧（`: ping`）保活：等待模型增量期间持续有字节，任何中间层都不会因静默超时断流；注释不是 `data:` 事件，前端解析器忽略，正文/免责/落盘/[DONE] 语义不变。取消时取消上游任务、关闭异步生成器并留痕，不再静默吞异常。

@@ -85,7 +85,10 @@ class TestReadingCoreGuard(unittest.TestCase):
         # 单功能走字面量 feature；黄历 personal/pair 与三个合婚共用舞台，feat 运行时决定
         for feature in ("bazi", "ziwei", "meihua", "liuyao", "qimen", "tarot", "astrology"):
             self.assertIn('putBoard("' + feature + '"', JS, f"{feature} 未把盘面数据存进 Board")
-        self.assertGreaterEqual(JS.count("putBoard(feat,"), 2, "黄历 personal/pair 与合婚未走 Board")
+        # 黄历 v146 起用发起时 featureAtStart，避免切子功能后旧响应错挂到新功能；
+        # 合婚仍以运行时 feat 登记，两个入口分别检查而非机械统计同一字面量。
+        self.assertIn("putBoard(featureAtStart,", JS, "黄历未以发起时功能身份登记 Board")
+        self.assertGreaterEqual(JS.count("putBoard(feat,"), 1, "合婚未走 Board")
 
     def test_archive_fact_from_board_not_dom(self):
         """归档盘面摘要必须从 Board 对象投影，禁止再复制 .p-result 的 innerHTML。"""

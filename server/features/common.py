@@ -90,6 +90,7 @@ def sse_replay(answer: str, hid: int | None = None) -> StreamingResponse:
         yield sse_event({"delta": answer})
         if hid:
             yield sse_event({"hid": hid})
+        yield sse_event({"completed": True, "status": "completed"})
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(replay(), media_type="text/event-stream",
@@ -107,16 +108,44 @@ _SSE_PING = ": ping\n\n"
 
 
 def answer_events(prompt: str, persist, *, save_on_cancel: bool = True):
-    """统一 AI 流式回复 + 免责 + 落盘链路。
+    """统一 AI 流式回复 + 免责 + 状态化落盘链路。
 
-    persist(text) -> int | None：由调用方决定落顶层问题还是追问子记录；
-    返回的历史 id 会以 SSE 事件回传给前端，用于挂追问条。
+    只有模型明确 completed 才写成功缓存；失败/取消最多保存 partial 留痕。
+    persist(text, completion_status=...) -> int | None 由调用方决定落点。
     """
     async def gen():
         full = ""
+        failed = ""
+        completed = False
+        saved = False
         disc_sent = False
-        stream = ai.stream_answer(prompt)
+        stream = ai.stream_completion_events(prompt)
         pending = asyncio.ensure_future(stream.__anext__())
+
+        async def stop_pending() -> None:
+            if pending is None or pending.done():
+                return
+            pending.cancel()
+            try:
+                await pending
+            except (StopAsyncIteration, asyncio.CancelledError):
+                from applog import log
+                log.info("SSE 取消：上游模型流已停止")
+            except Exception as exc:
+                from applog import log
+                log.warning("SSE 取消时模型上游异常：%s", type(exc).__name__)
+
+        async def emit_failure(message: str):
+            nonlocal saved
+            if full.strip() and not saved:
+                hid = persist(full.strip(), completion_status="partial")
+                saved = True
+                if hid:
+                    yield sse_event({"hid": hid})
+            yield sse_event({"error": message or "解读未完整结束，请重试"})
+            yield sse_event({"completed": False, "status": "failed"})
+            yield "data: [DONE]\n\n"
+
         try:
             while True:
                 done, _ = await asyncio.wait({pending}, timeout=SSE_PING_SECONDS)
@@ -124,44 +153,67 @@ def answer_events(prompt: str, persist, *, save_on_cancel: bool = True):
                     yield _SSE_PING
                     continue
                 try:
-                    delta = pending.result()
+                    event = pending.result()
                 except StopAsyncIteration:
+                    pending = None
+                    failed = "解读流未完整结束，请重试"
                     break
-                pending = asyncio.ensure_future(stream.__anext__())
-                if not delta:
+                event_type = event.get("type") if isinstance(event, dict) else ""
+                if event_type == "delta":
+                    delta = event.get("text") or ""
+                    pending = asyncio.ensure_future(stream.__anext__())
+                    if not delta:
+                        continue
+                    full += delta
+                    yield sse_event({"delta": delta})
                     continue
-                full += delta
-                yield sse_event({"delta": delta})
-            if full.strip():
-                tail = with_disclaimer(full)
-                if tail != full.rstrip():
-                    disc = tail[len(full.rstrip()):]
-                    full = tail
-                    yield sse_event({"delta": disc})
-                disc_sent = True
-            hid = persist(full.strip()) if full.strip() else None
+                pending = None
+                if event_type == "completed" and event.get("status") == "completed":
+                    completed = True
+                elif event_type == "failed":
+                    failed = event.get("error") or "解读失败，请重试"
+                else:
+                    failed = "解读流状态无效，请重试"
+                break
+
+            if failed:
+                async for frame in emit_failure(failed):
+                    yield frame
+                return
+            if not completed or not full.strip():
+                async for frame in emit_failure("模型未返回有效解读，请重试"):
+                    yield frame
+                return
+
+            tail = with_disclaimer(full)
+            if tail != full.rstrip():
+                disc = tail[len(full.rstrip()):]
+                full = tail
+                yield sse_event({"delta": disc})
+            disc_sent = True
+            hid = persist(full.strip(), completion_status="completed")
+            saved = True
             if hid:
                 yield sse_event({"hid": hid})
+            yield sse_event({"completed": True, "status": "completed"})
             yield "data: [DONE]\n\n"
+
         except asyncio.CancelledError:
-            if not pending.done():
-                pending.cancel()
-                try:
-                    await pending
-                except (StopAsyncIteration, asyncio.CancelledError):
-                    from applog import log
-                    log.info("SSE 取消：上游模型流已停止")
-                except Exception as exc:
-                    # 取消时上游异常也要留痕，不再静默吞掉
-                    from applog import log
-                    log.warning("SSE 取消时模型上游异常：%s", type(exc).__name__)
-            if save_on_cancel and full.strip():
+            await stop_pending()
+            if save_on_cancel and full.strip() and not saved:
                 if not disc_sent:
                     full = with_disclaimer(full)
-                hid = persist(full.strip())
+                hid = persist(full.strip(), completion_status="partial")
+                saved = True
                 if hid:
                     yield sse_event({"hid": hid})
             raise
+        except Exception as exc:
+            await stop_pending()
+            from applog import log
+            log.warning("SSE 模型链路异常：%s", type(exc).__name__, exc_info=True)
+            async for frame in emit_failure("解读服务暂时不可用，请稍后重试"):
+                yield frame
         finally:
             aclose = getattr(stream, "aclose", None)
             if aclose:

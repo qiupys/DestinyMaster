@@ -115,6 +115,24 @@ t("clearAll：退出登录清空所有会话", function () {
   assert.strictEqual(Core.session("qimen").current, null);
 });
 
+t("失败回滚：abort 作废当前轮、保留盘面身份、允许同问重试", function () {
+  var s = Core.session("liuyao");
+  var board = new Core.Board({ feature: "liuyao", roundKey: "liuyao|retry|deck", data: { deck: "879877" } });
+  s.setBoard(board);
+  var failed = s.begin("断流后重试", "liuyao|retry|deck");
+  assert.strictEqual(typeof s.abort, "function", "ReadingSession 必须提供 abort");
+  s.abort(failed);
+  assert.strictEqual(s.current, null, "失败轮不能占住 current");
+  assert.strictEqual(s.busy, false, "失败后必须释放 busy");
+  assert(s.getBoard("liuyao|retry|deck"), "失败不得丢弃已冻结盘面");
+  var retried = s.begin("断流后重试", "liuyao|retry|deck");
+  assert.strictEqual(retried.rk, "liuyao|retry|deck");
+  s.finish(81, "重试成功");
+  s.abort(retried);  // 已完成的轮不能被迟到的失败回调误删
+  assert.strictEqual(s.current, retried, "abort 只作用于传入的失败轮");
+  Core.drop("liuyao");
+});
+
 t("注册表 arity：单人=1，双人合婚/择日=2", function () {
   ["bazi", "ziwei", "meihua", "liuyao", "qimen", "tarot", "astrology", "huangli"].forEach(function (f) {
     assert.strictEqual(Core.def(f).arity, 1, f + " 应为单人");
@@ -434,6 +452,106 @@ t("归档轮凭 rk 回查盘面（历史回看不依赖 DOM）", function () {
   assert.strictEqual(s.archived[0].board.data.cards[0], "B", "归档轮持有自己的盘面对象");
   assert.strictEqual(Core.findBoard("tarot", rk1).data.cards[0], "A", "旧盘面仍在仓库可回看");
   Core.drop("tarot");
+});
+
+/* ============ v148：Session 快照 Board 单仓位 ============ */
+function snapshotSession(rounds) {
+  var s = new Core.ReadingSession("bazi", "");
+  s.setBoard(new Core.Board({ feature: "bazi", kind: "chart", roundKey: "chart|1990-06-15",
+    data: { marker: "完整盘面", payload: "甲乙丙丁戊己庚辛壬癸".repeat(500) },
+    params: { year: 1990, month: 6, day: 15 }, castTime: "t1" }));
+  for (var i = 1; i <= (rounds || 2); i++) {
+    s.bindBoardToRound("bazi|scope-" + i);
+    s.begin("第" + i + "问", "bazi|scope-" + i, []);
+    s.finish(i, "第" + i + "答");
+    if (i < (rounds || 2)) s.archive();
+  }
+  return s;
+}
+function legacySessionSnapshot(s) {
+  var boards = {};
+  Object.keys(s.boards).forEach(function (rk) { boards[rk] = s.boards[rk].toJSON(); });
+  return { feature: s.feature, slot: s.slot,
+    current: s.current ? s.current.toJSON() : null,
+    archived: s.archived.map(function (r) { return r.toJSON(); }), busy: false,
+    lastQ: s.lastQ, boardRk: s.boardRk, boards: boards,
+    latestBoard: s.latestBoard ? s.latestBoard.toJSON() : null };
+}
+
+t("快照 v2：Session 中同一 Board 只有一份正文，Reading 只留 boardKey", function () {
+  var snap = snapshotSession(2).toJSON();
+  assert.strictEqual(snap.storageVersion, 2);
+  assert.strictEqual(Object.keys(snap.boards).length, 1);
+  assert(!Object.prototype.hasOwnProperty.call(snap.current, "board"));
+  assert(!Object.prototype.hasOwnProperty.call(snap.archived[0], "board"));
+  assert.strictEqual(snap.current.boardKey, "chart|1990-06-15");
+  assert.strictEqual(snap.archived[0].boardKey, "chart|1990-06-15");
+  assert.strictEqual(snap.boards["chart|1990-06-15"].data.marker, "完整盘面");
+});
+
+t("快照 v2：latestBoard 仅存键，别名仅存映射", function () {
+  var snap = snapshotSession(2).toJSON();
+  assert.strictEqual(snap.latestBoardKey, "chart|1990-06-15");
+  assert(!Object.prototype.hasOwnProperty.call(snap, "latestBoard"));
+  assert.strictEqual(snap.boardAliases["bazi|scope-1"], "chart|1990-06-15");
+  assert.strictEqual(snap.boardAliases["bazi|scope-2"], "chart|1990-06-15");
+});
+
+t("快照 v2：往返保留盘面/答案/追问且 Reading 与仓库共享冻结对象", function () {
+  var original = snapshotSession(2);
+  original.current.addFollowup("再问", "追答", 501);
+  var back = Core.ReadingSession.fromJSON(JSON.parse(JSON.stringify(original.toJSON())));
+  assert.strictEqual(back.current.board.data.marker, "完整盘面");
+  assert.strictEqual(back.archived[0].question, "第1问");
+  assert.strictEqual(back.current.followups[0].answer, "追答");
+  assert.strictEqual(back.current.board, back.getBoard("chart|1990-06-15"));
+  assert.strictEqual(back.archived[0].board, back.getBoard("bazi|scope-1"));
+  assert.strictEqual(back.latestBoard, back.current.board);
+  assert(Object.isFrozen(back.current.board.data));
+});
+
+t("快照 v2：孤儿 Reading.board 未登记时也收进仓库，禁止去重丢盘", function () {
+  var s = new Core.ReadingSession("meihua", "");
+  s.current = new Core.Reading({ feature: "meihua", question: "问", rk: "round|unknown",
+    board: new Core.Board({ feature: "meihua", roundKey: "gua|orphan", data: { marker: "孤盘" } }) });
+  var snap = s.toJSON();
+  assert.strictEqual(snap.current.boardKey, "gua|orphan");
+  assert.strictEqual(snap.boards["gua|orphan"].data.marker, "孤盘");
+  var back = Core.ReadingSession.fromJSON(JSON.parse(JSON.stringify(snap)));
+  assert.strictEqual(back.current.board.data.marker, "孤盘");
+
+  var anonymous = new Core.ReadingSession("tarot", "");
+  anonymous.current = new Core.Reading({ feature: "tarot", question: "无键盘", rk: "",
+    board: new Core.Board({ feature: "tarot", roundKey: "", data: { marker: "匿名也不丢" } }) });
+  var anonymousSnap = anonymous.toJSON();
+  assert(anonymousSnap.current.boardKey, "空 roundKey/rk 也必须生成持久化键");
+  var anonymousBack = Core.ReadingSession.fromJSON(JSON.parse(JSON.stringify(anonymousSnap)));
+  assert.strictEqual(anonymousBack.current.board.data.marker, "匿名也不丢");
+});
+
+t("快照兼容：旧版内嵌 board/latestBoard 仍完整恢复", function () {
+  var old = legacySessionSnapshot(snapshotSession(2));
+  var back = Core.ReadingSession.fromJSON(JSON.parse(JSON.stringify(old)));
+  assert.strictEqual(back.current.board.data.marker, "完整盘面");
+  assert.strictEqual(back.archived[0].board.params.year, 1990);
+  assert.strictEqual(back.latestBoard.castTime, "t1");
+  assert.strictEqual(back.current.question, "第2问");
+});
+
+t("兼容边界：直接 Reading.toJSON 仍自包含 Board，不强制外部调用方改协议", function () {
+  var r = snapshotSession(1).current;
+  var json = r.toJSON();
+  assert(json.board && json.board.data.marker === "完整盘面");
+  assert.strictEqual(Core.Reading.fromJSON(JSON.parse(JSON.stringify(json))).board.data.marker, "完整盘面");
+});
+
+t("体积回归：32 轮同盘快照低于旧格式 45%，并输出实测比例", function () {
+  var s = snapshotSession(32);
+  var before = JSON.stringify(legacySessionSnapshot(s)).length;
+  var after = JSON.stringify(s.toJSON()).length;
+  console.log("    snapshot_bytes 32_rounds: before=" + before + " after=" + after +
+    " ratio=" + (after / before).toFixed(4));
+  assert(after < before * 0.45, "去重后体积收益不足，可能仍有别名或 Reading 内嵌正文");
 });
 
 console.log("=== " + pass + " 项通过 ===");

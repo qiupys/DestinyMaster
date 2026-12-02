@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import ai
 import chart as ziwei_chart
@@ -27,9 +27,14 @@ class TestZiweiDedupe(ApiTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.engine_patchers = [
-            patch.object(ziwei_chart, "get_chart", return_value={"mock": "chart"}),
-            patch.object(ziwei_chart, "horoscope_for",
-                         side_effect=lambda *a, **k: {"mock": "horo", "year": a[1] if len(a) > 1 else None}),
+            patch.object(ziwei_chart, "get_chart",
+                         side_effect=lambda payload, include_horoscope=True: {
+                             "mock": "chart", "birth": payload}),
+            patch.object(ziwei_chart, "horoscope_point_async",
+                         new=AsyncMock(return_value={"mock": "today"})),
+            patch.object(ziwei_chart, "horoscope_for_async",
+                         new=AsyncMock(side_effect=lambda chart, year, month=None:
+                                       {"mock": "horo", "year": year})),
             patch.object(rag, "retrieve", return_value=[]),
         ]
         for p in cls.engine_patchers:

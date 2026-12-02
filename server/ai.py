@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-from deduce import stream_deduce
+from deduce import AIStreamError, stream_deduce, stream_deduce_events
 
 # 紫微专用 prompt 装配：与四功能共用 stream_answer / 免责 / 历史落盘链路，
 # 但推演规则（大限/流年/历法对齐）由 prompt.py 专门维护。在此统一导出，
@@ -165,7 +165,13 @@ def build_prompt(
 现在开始解读："""
 
 
+async def stream_completion_events(prompt: str, timeout: float = 300.0):
+    """全功能 SSE 的结构化入口：delta / completed / failed 三类事件。"""
+    async for event in stream_deduce_events(prompt, timeout=timeout):
+        yield event
+
+
 async def stream_answer(prompt: str, timeout: float = 300.0):
-    """透传流式增量；供各 API 的 StreamingResponse 直接消费。"""
+    """非流式/纯文本消费兼容入口；模型失败抛出 AIStreamError。"""
     async for delta in stream_deduce(prompt, timeout=timeout):
         yield delta

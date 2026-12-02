@@ -179,39 +179,39 @@ def hour_to_time_index(hour: int | None, know_time: bool = True) -> int:
     return 12 if value == 23 else (value + 1) // 2
 
 
-def calc_ziwei(p: dict) -> dict:
-    """紫微确定性盘面事实：与其余功能一样只吃公共参数字典、不碰 AI 流式/历史。
-
-    出生参数沿用通用的 year/month/day/hour/minute/gender/calendar（与八字一致），
-    只是内部转成 py-iztro 需要的 date + 时辰序号；目标流年也和八字一样从问题
-    文本解析，不新增专属入参。payload 刻意排除两类易变内容：
-    - chart_id：每次排盘 uuid4 随机；
-    - 「当前运限（今日）」段：随系统日期变化，会让同题隔天失效。
-    文献在 prompt 阶段实时检索，不落盘进 payload。
-    """
-    import ai as ai_layer
-    import chart as ziwei_chart
-
+def _ziwei_birth(p: dict) -> dict:
     year, month, day = p.get("year"), p.get("month"), p.get("day")
     if not (year and month and day):
         raise ValueError("紫微推演缺少出生日期参数")
-    chart = ziwei_chart.get_chart({
+    return {
         "date": f"{int(year)}-{int(month)}-{int(day)}",
         "timeIndex": hour_to_time_index(p.get("hour"), p.get("know_time") is not False),
         "gender": p.get("gender") or "男",
         "calendar": p.get("calendar") or "solar",
         "fixLeap": True,
-    })
-    question = p.get("question") or ""
-    target_year, target_month = parse_target_period(question)
-    target_horo, target_label = None, ""
+    }
+
+
+def _ziwei_target(question: str):
+    target_year, target_month = parse_target_period(question or "")
     if target_year and target_month:
-        target_horo = ziwei_chart.horoscope_for(chart, int(target_year), int(target_month))
-        target_label = (f"推演目标：{target_year} 年流年（立春界）+ 覆盖公历 "
-                        f"{target_year}-{target_month} 整月的流月盘（节气界，公历月跨两个节气月时含两段）")
+        label = (f"推演目标：{target_year} 年流年（立春界）+ 覆盖公历 "
+                 f"{target_year}-{target_month} 整月的流月盘（节气界，公历月跨两个节气月时含两段）")
     elif target_year:
-        target_horo = ziwei_chart.horoscope_for(chart, int(target_year))
-        target_label = f"推演目标：{target_year} 年流年运限（流年以立春为界，含年初尾盘、所属大限与流曜）"
+        label = (f"推演目标：{target_year} 年流年运限（流年以立春为界，"
+                 "含年初尾盘、所属大限与流曜）")
+    else:
+        label = ""
+    return target_year, target_month, label
+
+
+def _ziwei_payload(chart: dict, birth: dict, question: str, target_horo,
+                   target_year, target_month, target_label: str) -> dict:
+    """统一构造事实：同步/异步调用仅剩 Node 等待形式不同。"""
+    import ai as ai_layer
+    if target_year and not target_horo:
+        # 不允许拿静态命盘冒充指定流年/流月：宁可明确失败，也不能让 AI 补算事实。
+        raise ValueError("目标流年/流月运限计算失败，请稍后重试")
 
     raw = ai_layer.prepare_ziwei(chart, question, target_horo, target_label, [])
     stable_digest = (raw.get("digest") or "").split("【当前运限（今日）】")[0].strip()
@@ -224,15 +224,59 @@ def calc_ziwei(p: dict) -> dict:
     return {
         "ziwei_data": ziwei_data,
         "birth": {
-            "date": f"{int(year)}-{int(month)}-{int(day)}",
-            "time_index": hour_to_time_index(p.get("hour"), p.get("know_time") is not False),
-            "gender": p.get("gender") or "男",
-            "calendar": p.get("calendar") or "solar",
+            "date": birth["date"],
+            "time_index": birth["timeIndex"],
+            "gender": birth["gender"],
+            "calendar": birth["calendar"],
         },
         "target_year": target_year, "target_month": target_month,
         "rag_query": ziwei_data["rag_query"], "rag_extra": ziwei_data["rag_extra"],
         "fact": stable_digest + ("\n" + ziwei_data["target"] if ziwei_data["target"] else ""),
     }
+
+
+def calc_ziwei(p: dict) -> dict:
+    """同步兼容入口；排盘、运限与 payload 仍使用完全相同的领域规则。"""
+    import chart as ziwei_chart
+    birth = _ziwei_birth(p)
+    chart = ziwei_chart.get_chart(birth)
+    question = p.get("question") or ""
+    target_year, target_month, label = _ziwei_target(question)
+    target_horo = (ziwei_chart.horoscope_for(chart, int(target_year), target_month)
+                   if target_year else None)
+    return _ziwei_payload(chart, birth, question, target_horo,
+                          target_year, target_month, label)
+
+
+async def calc_ziwei_async(p: dict) -> dict:
+    """主线程 py-iztro 排盘；独立 Node 运限以 async subprocess 等待。
+
+    不把整个计算 to_thread：py-iztro 依赖 PythonMonkey，离开主线程会崩溃。
+    今日与目标运限独立时并行发起；目标失败仍由 _ziwei_payload fail-closed。
+    """
+    import asyncio
+    import chart as ziwei_chart
+    birth = _ziwei_birth(p)
+    chart = ziwei_chart.get_chart(birth, include_horoscope=False)
+    birth_on_chart = chart["birth"]
+    question = p.get("question") or ""
+    target_year, target_month, label = _ziwei_target(question)
+
+    point = ziwei_chart.horoscope_point_async(
+        birth_on_chart["date"], birth_on_chart["timeIndex"],
+        birth_on_chart["gender"], birth_on_chart["fixLeap"],
+    )
+    target = (ziwei_chart.horoscope_for_async(chart, int(target_year), target_month)
+              if target_year else None)
+    if target is not None:
+        today_horo, target_horo = await asyncio.gather(point, target)
+    else:
+        today_horo = await point
+        target_horo = None
+    if today_horo:
+        chart["horoscope"] = today_horo
+    return _ziwei_payload(chart, birth, question, target_horo,
+                          target_year, target_month, label)
 
 
 def calc_astrology(p: dict) -> dict:

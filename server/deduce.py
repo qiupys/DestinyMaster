@@ -24,8 +24,12 @@ def _free_port() -> int:
     return port
 
 
-async def stream_deduce(prompt: str, timeout: float = 300.0):
-    """spawn codebuddy -p，解析 stream-json，yield 文本增量。"""
+class AIStreamError(RuntimeError):
+    """模型未生成完整结果；错误永不作为普通正文传给缓存/调用方。"""
+
+
+async def stream_deduce_events(prompt: str, timeout: float = 300.0):
+    """spawn codebuddy -p，返回带明确完成状态的结构化事件。"""
     port = _free_port()
     env = dict(os.environ)
     proc = await asyncio.create_subprocess_exec(
@@ -46,9 +50,10 @@ async def stream_deduce(prompt: str, timeout: float = 300.0):
             try:
                 raw = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
             except asyncio.TimeoutError:
-                yield "\n\n[推演超时，已中断]"
+                yield {"type": "failed", "status": "failed", "error": "推演超时，已中断，请重试"}
                 break
             if not raw:
+                yield {"type": "failed", "status": "failed", "error": "推演中断：未收到模型完成信号，请重试"}
                 break
             line = raw.decode("utf-8", "ignore").strip()
             if not line:
@@ -57,17 +62,19 @@ async def stream_deduce(prompt: str, timeout: float = 300.0):
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            t = obj.get("type")
-            if t == "stream_event":
-                ev = obj.get("event") or {}
-                if ev.get("type") == "content_block_delta":
-                    delta = ev.get("delta") or {}
+            event_type = obj.get("type")
+            if event_type == "stream_event":
+                event = obj.get("event") or {}
+                if event.get("type") == "content_block_delta":
+                    delta = event.get("delta") or {}
                     if delta.get("type") == "text_delta" and delta.get("text"):
-                        yield delta["text"]
-            elif t == "result":
-                if obj.get("subtype") != "success":
-                    errs = "；".join(obj.get("errors") or []) or "未知错误"
-                    yield f"\n\n> ⚠️ 推演失败：{errs}"
+                        yield {"type": "delta", "text": delta["text"]}
+            elif event_type == "result":
+                if obj.get("subtype") == "success":
+                    yield {"type": "completed", "status": "completed"}
+                else:
+                    errors = "；".join(obj.get("errors") or [])[:240] or "未知错误"
+                    yield {"type": "failed", "status": "failed", "error": f"推演失败：{errors}"}
                 break
     finally:
         if proc.returncode is None:
@@ -76,3 +83,23 @@ async def stream_deduce(prompt: str, timeout: float = 300.0):
             except ProcessLookupError:
                 log.debug("推演子进程已自行退出，无需 kill")
         await proc.wait()
+        # 先停进程，再关闭 stdout transport；否则超时/取消后的事件循环 GC
+        # 会报 unclosed transport，长期运行可积累资源。
+        transport = getattr(proc, "_transport", None)
+        if transport is not None and not transport.is_closing():
+            transport.close()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+
+async def stream_deduce(prompt: str, timeout: float = 300.0):
+    """兼容字符串消费方；任何失败都必须抛错，禁止错误文本污染正文。"""
+    has_text = False
+    async for event in stream_deduce_events(prompt, timeout):
+        if event["type"] == "delta":
+            has_text = True
+            yield event["text"]
+        elif event["type"] == "failed":
+            raise AIStreamError(event.get("error") or "推演失败，请重试")
+    if not has_text:
+        raise AIStreamError("模型未返回有效解读，请重试")

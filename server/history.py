@@ -29,62 +29,52 @@ def _now() -> str:
 
 
 def _ensure_table() -> None:
-    c = profile_store.db()
-    c.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS feature_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            profile_id INTEGER NOT NULL,
-            feature TEXT NOT NULL,
-            ts TEXT NOT NULL,
-            question TEXT NOT NULL,
-            answer TEXT NOT NULL,
-            payload TEXT NOT NULL DEFAULT '{}',
-            dedupe_key TEXT,
-            parent_id INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_fh_profile_feature ON feature_history(profile_id, feature, id DESC);
-        """
-    )
-    # 兼容旧库：早期表无 parent_id 列，追问被另存成独立记录；补列后旧记录 parent_id 为 NULL，
-    # 自然作为顶层问题保留，不影响既有数据。parent_id 索引必须在补列之后建，否则旧库会因列不存在报错。
-    cols = [r["name"] for r in c.execute("PRAGMA table_info(feature_history)").fetchall()]
-    if "parent_id" not in cols:
-        c.execute("ALTER TABLE feature_history ADD COLUMN parent_id INTEGER")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_fh_parent ON feature_history(parent_id)")
-    c.commit()
+    """兼容原调用入口；schema 已由 profile.db() 在连接创建时一次性完成。"""
+    profile_store.db()
+
+
+_COMPLETION_STATUSES = ("completed", "partial", "failed")
+
+
+def _validate_status(completion_status: str) -> str:
+    if completion_status not in _COMPLETION_STATUSES:
+        raise ValueError(f"无效的完成状态：{completion_status}")
+    return completion_status
 
 
 def save(profile_id: int, feature: str, question: str, answer: str,
          payload: dict | None = None, dedupe_key: str | None = None,
-         parent_id: int | None = None) -> int:
+         parent_id: int | None = None, completion_status: str = "completed") -> int:
     """落一条功能问答历史。payload 存确定性盘面（卦象/八字/牌阵等）JSON。
 
     parent_id 为空 = 顶层问题；非空 = 某条顶层问题下的追问，不单列在历史列表。
+    completion_status: completed 可缓存；partial/failed 仅留痕，不可作为成功答案回放。
     """
     _ensure_table()
     c = profile_store.db()
     cur = c.execute(
-        "INSERT INTO feature_history(profile_id, feature, ts, question, answer, payload, dedupe_key, parent_id) "
-        "VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO feature_history(profile_id, feature, ts, question, answer, payload, "
+        "dedupe_key, parent_id, completion_status) VALUES(?,?,?,?,?,?,?,?,?)",
         (profile_id, feature, _now(), question, answer,
-         json.dumps(payload or {}, ensure_ascii=False), dedupe_key, parent_id),
+         json.dumps(payload or {}, ensure_ascii=False), dedupe_key, parent_id,
+         _validate_status(completion_status)),
     )
     c.commit()
     return cur.lastrowid
 
 
 def append_followup(profile_id: int, root_id: int, question: str, answer: str,
-                    payload: dict | None = None) -> bool:
+                    payload: dict | None = None, completion_status: str = "completed") -> bool:
     """把一次追问作为子记录挂到 root_id 这条顶层问题下（不单列）。继承顶层的功能与档案。"""
     _ensure_table()
     c = profile_store.db()
     cur = c.execute(
-        "INSERT INTO feature_history(profile_id, feature, ts, question, answer, payload, dedupe_key, parent_id) "
-        "SELECT profile_id, feature, ?, ?, ?, ?, NULL, ? "
+        "INSERT INTO feature_history(profile_id, feature, ts, question, answer, payload, "
+        "dedupe_key, parent_id, completion_status) "
+        "SELECT profile_id, feature, ?, ?, ?, ?, NULL, ?, ? "
         "FROM feature_history WHERE id=? AND profile_id=? AND parent_id IS NULL",
         (_now(), question, answer, json.dumps(payload or {}, ensure_ascii=False), root_id,
-         root_id, profile_id),
+         _validate_status(completion_status), root_id, profile_id),
     )
     c.commit()
     return cur.rowcount > 0
@@ -100,7 +90,7 @@ def find_cached_entry(profile_id: int, feature: str, dedupe_key: str) -> tuple[i
     _ensure_table()
     row = profile_store.db().execute(
         "SELECT id, answer FROM feature_history WHERE profile_id=? AND feature=? AND dedupe_key=? "
-        "AND answer<>'' ORDER BY id DESC LIMIT 1",
+        "AND answer<>'' AND completion_status='completed' ORDER BY id DESC LIMIT 1",
         (profile_id, feature, dedupe_key),
     ).fetchone()
     return (row["id"], row["answer"]) if row else None
@@ -211,7 +201,7 @@ def list_history(profile_id: int, feature: str | None = None,
         args.append(str(date).strip()[:10] + "%")
     args += [limit, offset]
     rows = c.execute(
-        "SELECT id, feature, ts, question, answer, payload FROM feature_history "
+        "SELECT id, feature, ts, question, answer, payload, completion_status FROM feature_history "
         "WHERE " + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
         args,
     ).fetchall()
@@ -226,6 +216,7 @@ def list_history(profile_id: int, feature: str | None = None,
             "feature_name": FEATURE_NAMES.get(r["feature"], r["feature"]),
             "ts": r["ts"], "question": r["question"],
             "answer": r["answer"], "payload": payload,
+            "completion_status": r["completion_status"],
         })
     return out
 
@@ -254,9 +245,10 @@ def get_detail(profile_id: int, history_id: int) -> dict | None:
         payload = {}
     # 追问链：同一顶层问题下的所有追问，按时间正序返回，供详情/追问上下文组装。
     followups = [
-        {"id": r["id"], "ts": r["ts"], "question": r["question"], "answer": r["answer"]}
+        {"id": r["id"], "ts": r["ts"], "question": r["question"], "answer": r["answer"],
+         "completion_status": r["completion_status"]}
         for r in c.execute(
-            "SELECT id, ts, question, answer FROM feature_history "
+            "SELECT id, ts, question, answer, completion_status FROM feature_history "
             "WHERE parent_id=? AND profile_id=? ORDER BY id ASC",
             (root_id, profile_id),
         ).fetchall()
@@ -264,7 +256,7 @@ def get_detail(profile_id: int, history_id: int) -> dict | None:
     return {
         "id": row["id"], "feature": row["feature"], "ts": row["ts"],
         "question": row["question"], "answer": row["answer"], "payload": payload,
-        "followups": followups,
+        "completion_status": row["completion_status"], "followups": followups,
     }
 
 

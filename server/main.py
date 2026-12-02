@@ -26,7 +26,8 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from chart import get_chart, horoscope_for
+from chart import get_chart, horoscope_for_async, horoscope_point_async
+from asset_check import assert_runtime_assets
 from deduce import stream_deduce
 import prompt as zw_prompt
 import ai  # 统一 AI 解读层（prompt 装配 / stream_answer / 免责）
@@ -41,6 +42,7 @@ if not os.environ.get("CODEBUDDY_API_KEY"):
     if keyfile.exists():
         os.environ["CODEBUDDY_API_KEY"] = keyfile.read_text().strip()
 
+assert_runtime_assets(BASE)
 app = FastAPI(title="紫微斗数 · 智能推演")
 
 # 管理员运行日志（内存环形缓冲）：只记方法/脱敏路径/状态/耗时/时间，
@@ -59,9 +61,8 @@ async def _admin_access_log(request: Request, call_next):
         status = 500
         raise
     finally:
-        raw = request.url.query or ""
-        safe_q = _SENSITIVE_Q.sub(r"\1=***", raw)
-        path = request.url.path + (("?" + safe_q) if safe_q else "")
+        # 不做黑名单式脱敏：出生日期、性别、经纬度等任意 query 都不进管理日志。
+        path = request.url.path
         ADMIN_LOGS.append({
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "method": request.method,
@@ -187,8 +188,14 @@ async def api_chart(
     know_time: int = Query(1, description="是否知道出生时间，写回档案时保留"),
 ):
     try:
+        # PythonMonkey 排盘保留主线程；独立 Node 今日运限改为异步子进程。
         chart = get_chart({"date": date, "timeIndex": timeIndex, "gender": gender,
-                           "calendar": calendar, "fixLeap": fixLeap})
+                           "calendar": calendar, "fixLeap": fixLeap}, include_horoscope=False)
+        birth = chart["birth"]
+        horo = await horoscope_point_async(
+            birth["date"], birth["timeIndex"], birth["gender"], birth["fixLeap"])
+        if horo:
+            chart["horoscope"] = horo
     except Exception as e:
         return {"ok": False, "error": str(e)}
     chart_id = uuid.uuid4().hex[:12]
@@ -218,7 +225,7 @@ async def api_horoscope(
         return {"ok": False, "error": "命盘缓存失效，请重新排盘"}
     key = (id, year, month or 0)
     if key not in HOROS:
-        horo = horoscope_for(session["chart"], year, month)
+        horo = await horoscope_for_async(session["chart"], year, month)
         if not horo:
             return {"ok": False, "error": "运限计算失败"}
         HOROS[key] = horo

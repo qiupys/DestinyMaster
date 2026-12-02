@@ -1,0 +1,8 @@
+# Destiny Master 后端运行依赖（与本地实际验证环境一致）
+fastapi==0.165.0
+uvicorn==0.54.0
+pydantic==2.10.6
+lunar-python==1.4.9
+py-iztro==0.1.5
+pyswisseph==2.10.3.2
+pythonmonkey==1.1.0
