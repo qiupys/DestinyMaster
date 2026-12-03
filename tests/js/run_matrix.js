@@ -23,6 +23,7 @@ var stages = [
   ["portal P3 表单API与账号契约", process.execPath, ["tests/js/test_portal_p3.js"]],
   ["portal P4A 页面 registry 与管理员契约", process.execPath, ["tests/js/test_portal_p4a.js"]],
   ["portal P4B 功能页面与投影契约", process.execPath, ["tests/js/test_portal_p4b.js"]],
+  ["portal P4C 剩余页面与描述符路由契约", process.execPath, ["tests/js/test_portal_p4c.js"]],
   ["对象模型定点单测", process.execPath, ["tests/js/test_reading_core.js"]],
   ["对象层契约矩阵", process.execPath, ["tests/js/test_contract_matrix.js"]],
   ["变异探针（历史 bug 注入）", process.execPath, ["tests/js/test_mutation_probes.js"]],

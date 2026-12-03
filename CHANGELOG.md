@@ -11,6 +11,14 @@
 
 ---
 
+## v155 (2026-12-03)
+- [refactor][P4C] 新增 `portal/features/huangli.js`、`portal/features/marriage.js`、`portal/features/ziwei.js`、`portal/profile.js`，黄历（含 `huangli_pair` 共用舞台）、三组合婚、紫微全闭包、个人中心整体迁入，入口 2,034→约 220 行。14 个导航功能全部经 `Portal.features[feat]` 描述符路由，旧 renderer fallback 映射删除；入口只做启动、路由与 rerenderCurrentPage/closeNavigation 具名 hook 编排。
+- [refactor] 黄历双描述符保留 `stageFeature:"huangli"` 与 `onRoute`，`#/huangli_pair` 仍复用同一舞台与日历/历注节点、快照按 `huangli_pair` 独立归属；紫微描述符提供 `restoreSnapshot` 与 `questionSelector`（命格 `#zw-q`/宫位 `#zw-dq`）两个适配器，snapshot.js 与 reading.js 只经适配器访问视图实现，不认识 `zwS/zwRender`；profile 模块唯一注册 `onReadingPersisted/resetProfileView`。所有迁移函数文本逐字等价，rk、Board、SSE `completed` 门、epoch/token、`storageVersion:2`、DOM 与样式未改。
+- [test] 测试先行：固化 P4C 静态 3 项与浏览器 12 项 RED（8 项失败只来自待迁移契约），审计确认四组闭包边界、适配器现状与三处需同步的阶段断言。设计确认后机械迁移并逐字校验 13 个关键函数零改写。按真实边界同步 P2 两处与 P4B 一处阶段断言，收紧 hook 计数匹配避免 `===` 误报；修正两处测试观测点（舞台 ready 复用、闭包 hook 不可经属性 spy），不放宽任何覆盖。
+- [test] 完整矩阵：API 139（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1/7、P2/12、P3/12、P4A/14、P4B/18、P4C/12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161，全部通过。日志：`tests/p4c-matrix.log`。真实 AI/RAG 全 mock，未部署。
+- [test] 视觉 verify 123 PASS / 0 FAIL，120 个结构/计算样式指纹全部一致；PNG 哈希漂移 59 为既有环境提示，未刷新基线。日志：`tests/visual-verify-p4c.log`。
+- [docs] 本阶段独立 commit/push，保留 P4B `3d5ff9e` 回退点。拆分设计/测试方案、SOFTWARE_ENGINEERING、IMPLEMENTATION 同步最终收口边界；四个新模块、reading.js 与入口 bump v155，其余模块与 CSS 不变。
+
 ## v154 (2026-12-03)
 - [refactor][P4B] 新增 `portal/features/bazi.js`、`portal/features/meihua.js`、`portal/features/tarot.js`、`portal/features/astrology.js`，八字/梅花/塔罗/占星 renderer 与 bzAnalysisHTML、SIGN_SYM/signSym 等原闭包整体迁入，入口 3,011→2,034 行。四页面经 `Portal.features.<name> = {render}` 注册；入口 fallback 只余黄历与三组合婚。
 - [refactor] 梅花 `guaCard/mhBoardView`、塔罗 `xcard/noteItem/showCards/trBoardView` 从 render 内迟注册移到模块顶层，在首次导航前完成唯一 projector 登记；八字/占星继续用 board.js 专属只读投影。出生档案、真实 calc、Board/rk、SSE、快照、DOM 与样式均未改。

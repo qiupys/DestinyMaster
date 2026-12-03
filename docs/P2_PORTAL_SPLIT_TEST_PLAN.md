@@ -175,6 +175,24 @@ RED 记录：静态 `Ran 3 / FAILED (failures=5)`（四 renderer 未迁、两组
 
 GREEN 记录：P4B 静态/装载护栏 33/33；浏览器 18/18，日志 `tests/p4b-browser-green.log`。完整矩阵 API 136（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 7、P2 12、P3 12、P4A 14、P4B 18、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161，全过，日志 `tests/p4b-matrix.log`。P1 失败曾暴露两项阶段断言写死：顶层注册集合与重绘重注册次数；按已声明设计更新为四顶层注册、重绘零重复注册且显式验证替换语义，非放宽。视觉 verify 123 PASS / 0 FAIL，120 个结构/计算样式指纹全部一致，PNG 漂移 59 仅作既有环境提示，未刷新基线，日志 `tests/visual-verify-p4b.log`。真实 AI/RAG 全 mock，未部署。
 
+### 6.2 P4C 详细测试方案（v154 基线，先于接口设计与实现）
+
+回退提交为 `3d5ff9e`。P4C 迁移黄历（含 `huangli_pair` 共用舞台）、三组合婚、紫微、个人中心，并删除入口旧 renderer 映射。新增 `test_portal_p4c_boundaries.py` 与 `test_portal_p4c.js`，先在未迁移基线运行，预期模块、描述符、hook 与路由适配器全部缺失；不得通过改 rk、Board、SSE、DOM 或视觉基线求绿。
+
+| 编号 | 可执行断言 | 拦截的具体回归 |
+|---|---|---|
+| P4C-S1 | `renderHuangli/hlApplyMode`、`renderMarriage/renderPairResult/titleForPair`、`renderZiweiEntry/zwS/zwRender`、`renderProfile/pfState` 各在唯一模块；入口不再定义四组 renderer | 复制 renderer、把私有状态塞回入口、跨阶段混迁 |
+| P4C-S2 | 14 个导航描述符恰好各注册一次；`huangli_pair` 有 `stageFeature:"huangli"`、`onRoute` 与独立快照归属；三组合婚和紫微/profile 描述符完整 | 旧 hash 丢路由、双人择日另建 stage、快照串到单人会话 |
+| P4C-S3 | profile 模块唯一注册 `onReadingPersisted/resetProfileView`；入口只保留依赖 navigate 的 `rerenderCurrentPage` 与 `closeNavigation`；紫微模块唯一注册 `restoreSnapshot/questionSelector`；snapshot.js 不直接认识 zwS/zwRender | hook 双注册、下层反向调用视图、紫微快照恢复丢槽位 |
+| P4C-S4 | 入口不再有旧 renderer fallback 映射，navigate 经 `Portal.features[feat]` 且所有 descriptor 必须就绪；四个新模块任一缺件即 fail-closed | 装了脚本未注册、缺文件仍空白、路由静默降级 |
+| P4C-D1 | 首屏确认 14 个 descriptor、紫微两个适配器与 profile 两个 hook；四个模块缺件均报“基础模块未加载完整” | 页面 registry 不完整、profile/紫微回调丢失 |
+| P4C-D2 | `#/huangli_pair` 只产生一个 `#p-stage-huangli`，无 `#p-stage-huangli_pair`；`hl-tabs` 自动切 pair；切回 personal 保持同一 stage 节点与同一日历/历注容器 | 双人择日被拆成第二个 stage、别名切 tab 丢失、DOM id 重复 |
+| P4C-D3 | 逐个导航三组合婚/黄历/紫微/profile，spy 对应 descriptor 的 render 均被调用；紫微 descriptor 的 `questionSelector()` 为 `#zw-q` | 描述符注册但不被 router 使用、旧 fallback 仍在 |
+| P4C-D4 | 登录档案后紫微真实排盘，调用 `restoreSnapshot` 适配器返回 true；profile `onReadingPersisted` 调用唯一 profile render，reset hook 可安全执行 | 紫微视图状态恢复丢失、profile hook 指向第二份实现 |
+| P4C-D5 | 全程 mock AI/RAG、真实 calc；新增用例纳入统一矩阵，原 161 链路与 120 视觉指纹不回退 | 用静态断言替代真实行为、跨阶段回归 |
+
+测试停止条件：任一断言失败先修产品或修正有证据的测试夹具；不得删测试、降断言或刷新视觉基线。若四组闭包不能等价迁移，保持 `3d5ff9e` 可回退。
+
 ## 7. P0 实施顺序与当前基线
 
 1. 先跑完整矩阵，记录当前阶段计数与耗时。
@@ -260,3 +278,17 @@ GREEN 记录：P4B 静态/装载护栏 33/33；浏览器 18/18，日志 `tests/p
 - 源码护栏两处按真实 bundle 边界校正：八字选项卡顺序只检查 `renderBazi` 函数体，功能 descriptor 声明次数限定为 1；奇门运行时测试选择真实已有 `#qm-method`，不是修改生产 id。原断言目标与覆盖未减少。
 - 完整矩阵：API **133**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、P2 契约 12、P3 契约 12、P4A 页面 14、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161；命令 `node tests/js/run_matrix.js` 全过，日志：`tests/p4a-matrix.log`。真实 AI/RAG 全 mock，未部署。
 - 视觉 verify **123 PASS / 0 FAIL**，120 个结构/计算样式指纹全部一致，PNG 哈希漂移 59 仅作既有环境提示；未刷新基线。日志：`tests/visual-verify-p4a.log`。新增 JS `node --check`、新增 Python `py_compile`、`git diff --check` 均通过。P4A 独立提交，之后才进入 P4B。
+
+### P4B 实施与验收（v154，2026-12-03）
+
+- 先建立静态与页面失败基线，再确认八字/梅花/塔罗/占星四模块 descriptor + projector 前移设计。新增 `test_portal_p4b_boundaries.py` 3 项与 `test_portal_p4b.js` 18 项，纳入统一矩阵；入口 3,011→2,034 行。
+- 修正两处测试自身问题：`ReadingSession` 只有 `getBoard(rk)` 无 `findBoard`，跨槽用 `Portal.core.findBoard`；注册夹具名去掉连字符以符合后端 `[A-Za-z0-9_]{2,24}`。P1-2 断言同步为四个顶层 projector，P1-5 改为重绘不重复注册并显式验证直接替换/还原语义。均为夹具/设计同步，不放宽覆盖。
+- 完整矩阵 API 136（12 项既有安全跳过），P4B 18 项与其余阶段全过；视觉 verify 123 PASS / 0 FAIL，120 指纹一致。日志：`tests/p4b-matrix.log`、`tests/visual-verify-p4b.log`。P4B 独立提交 `3d5ff9e`。
+
+### P4C 实施与验收（v155，2026-12-03）
+
+- 先固化 P4C 方案（6.2 节）与失败基线：静态 3 项共 12 处失败、浏览器 8 项失败且 4 项行为不变量已通过；只读审计确认四组闭包边界、适配器现状与需同步的阶段断言。日志：`tests/p4c-static-red.log`、`tests/p4c-browser-red.log`。真实注册 + mock AI/RAG，排除夹具错误。
+- 机械迁移黄历/三合婚/紫微/profile 四组函数文本，逐字校验 13 个关键函数零改写；入口 2,034→约 220 行。按真实边界同步断言：P2 两项（紫微适配器/缓存键改到 ziwei.js）、P4B 一项（未迁移页面断言反转）、P4C 一项 hook 计数改为精确 `" = "` 匹配避免 `===` 误报。均不放宽覆盖。
+- 修正 P4C 两处测试观测点：舞台 `ready=1` 复用分支不调 render，测试先清 ready 标记强制走 render；`onReadingPersisted` 调模块闭包 `renderProfile` 而非描述符属性，改为观测真实重绘（marker 被移除）。产品代码未因测试改动。
+- 发现并修复一处真实设计缺陷：reading.js 初版直接读 `Portal.features[S.feature]` 触发"下层不反向依赖上层"护栏，改为护栏已登记的 `Portal.features[S.feature].questionSelector` 具名适配器形式；HTML 脚本顺序对齐 `MODULE_PATHS` 登记顺序。
+- 完整矩阵：API **139**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1/7、P2/12、P3/12、P4A/14、P4B/18、P4C/12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161，全部通过；日志 `tests/p4c-matrix.log`。视觉 verify **123 PASS / 0 FAIL**，120 指纹一致；日志 `tests/visual-verify-p4c.log`。真实 AI/RAG 全 mock，未部署，P4C 独立提交形成回退点。

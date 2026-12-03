@@ -60,8 +60,10 @@ class TestP2ModuleBoundaries(unittest.TestCase):
         self.assertNotIn("zwS(", snapshot)
         self.assertNotIn("zwRender(", snapshot)
         self.assertIn("restoreSnapshot(snap.zwState)", snapshot)
-        self.assertIn("restoreSnapshot: function", SHELL,
-                      "P2 未搬紫微渲染，入口须注册原 zwS/zwRender 适配器")
+        # P4C 起紫微渲染与适配器一并迁入 ziwei.js，入口只做路由；快照层不认识视图实现。
+        self.assertIn("restoreSnapshot: function", module("features/ziwei.js"),
+                      "紫微适配器须随视图迁入专属模块")
+        self.assertNotIn("restoreSnapshot: function", SHELL)
 
     def test_chart_cache_keys_do_not_move_or_multiply(self):
         storage = module("storage.js")
@@ -71,7 +73,9 @@ class TestP2ModuleBoundaries(unittest.TestCase):
             self.assertIn(key, storage)
         self.assertNotIn("zs-snap-", storage, "命盘缓存清理不得删除会话快照")
         self.assertIn("Portal.storage.clearCharts()", JS)
-        self.assertIn('Portal.storage.chartKey("ziwei")', SHELL)
+        # P4C：紫微缓存键读取随视图迁入 ziwei.js，仍取自 storage 唯一来源。
+        self.assertIn('Portal.storage.chartKey("ziwei")', module("features/ziwei.js"))
+        self.assertNotIn('Portal.storage.chartKey("ziwei")', SHELL)
         self.assertNotIn('var ZW_STORE = "zw-chart-v1"', SHELL)
         self.assertIn("Portal.snapshot.clearAll();", JS)
         self.assertIn("Portal.account.restoreLocal();", SHELL)

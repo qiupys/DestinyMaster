@@ -53,13 +53,21 @@ class TestP4BFeatureModules(unittest.TestCase):
                 self.assertTrue('Portal.board.register("' + feature + '"' in JS or
                                 "BOARD_VIEWS." + feature + " =" in JS)
 
-    def test_unmigrated_pages_stay_in_shell(self):
-        for symbol in ("renderHuangli", "renderZiweiEntry", "renderMarriage",
-                       "renderProfile", "zwRender"):
-            self.assertIn("function " + symbol + "(", SHELL)
-        self.assertIn("var hlApplyMode = null", SHELL)
-        for symbol in ("renderHuangli", "renderZiweiEntry", "renderMarriage", "renderProfile"):
+    def test_late_pages_migrated_to_own_modules(self):
+        # P4C 起原"未迁移、留在 SHELL"的四组页面迁入专属模块；唯一性断言强度不减。
+        owners = {
+            "renderHuangli": "features/huangli.js",
+            "renderZiweiEntry": "features/ziwei.js",
+            "renderMarriage": "features/marriage.js",
+            "renderProfile": "profile.js",
+            "zwRender": "features/ziwei.js",
+        }
+        for symbol, path in owners.items():
+            self.assertIn("function " + symbol + "(", module(path))
+            self.assertNotIn("function " + symbol + "(", SHELL)
             self.assertEqual(JS.count("function " + symbol + "("), 1)
+        self.assertIn("var hlApplyMode = null", module("features/huangli.js"))
+        self.assertNotIn("var hlApplyMode = null", SHELL)
 
 
 if __name__ == "__main__":

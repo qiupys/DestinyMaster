@@ -189,6 +189,10 @@
     return 1;
   }
   function qboxFor(container) {
+    // 紫微提问框选择器由紫微模块的描述符提供；无适配器时退回原硬编码，保持兼容。
+    if (Portal.features[S.feature] && typeof Portal.features[S.feature].questionSelector === "function") {
+      return Portal.features[S.feature].questionSelector(container);
+    }
     if (S.feature === "ziwei") return container.id === "zw-d-ai-out" ? "#zw-dq" : "#zw-q";
     return QBOX_SEL[S.feature] || "#bz-q";
   }

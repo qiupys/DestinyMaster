@@ -288,6 +288,18 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 - 不变量：出生档案联动、八字大运/流年/流月、梅花手动卦名、塔罗牌阵/牌签、占星缓存/经纬度、rk、DOM 与样式全部沿用原函数文本；只改所在文件、公开别名来源和 projector 注册时机。
 - 实测记录：入口由 3,011 行降到 2,034 行；B 四模块按上述边界迁出，梅/塔罗 projector 在首屏前完成唯一注册。新增静态 3 项、页面 18 项；P1 两项旧断言按设计精确更新。统一矩阵 API 136、对象/契约/变异/隔离/高频/161 链路全过；120 个结构/样式指纹保持原基线。独立提交前仅记录与语法检查，真实 AI/RAG 全 mock，未部署。
 
+### P4C 实施设计（RED 基线确认后）
+
+- RED 基线：静态 3 项共 12 处失败（四模块缺失、14 描述符不齐、入口残留旧 renderer 与 hook 注册、路由未收口）；浏览器 8 项失败（描述符/路由/questionSelector/profile hook/四模块缺件 fail-closed），4 项必须保持的行为不变量已通过（黄历单舞台、紫微适配器恢复、无 JS 异常）。夹具用真实注册 + mock AI/RAG，排除测试自身错误。日志：`tests/p4c-static-red.log`、`tests/p4c-browser-red.log`。
+- 只读审计确认四组闭包边界：黄历 `portal.js:154-421`（含跨层 `hlApplyMode`）、三组合婚 `:1725-1927`（三者共用 `renderMarriage/renderPairResult/titleForPair`）、紫微 `:995-1720`（11 张顶层常量表 + 30 余个 `zw*` helper）、个人中心 `:423-993`（`pfState` 及全部 `pf*` 闭包，hook 在 `:1996-2004`）。目标归属 `features/huangli.js`、`features/marriage.js`、`features/ziwei.js`、`profile.js`。
+- 迁移边界：`huangli.js` 收 `renderHuangli`、`hlApplyMode` 与黄历全部私有闭包，注册描述符 `huangli`（`stageFeature:"huangli"`、`onRoute`）与 `huangli_pair`（`stageFeature:"huangli"`、独立快照归属），双人择日仍由 `hlApplyMode("pair")` 切同一舞台的 tab，不新建 `#p-stage-huangli_pair`；`marriage.js` 收三合婚共用实现，注册三个描述符；`ziwei.js` 收 `zwS/zwRender` 与全部紫微闭包、11 张常量表和 `restoreSnapshot` 适配器，并新增 `questionSelector` 适配器（命格槽 `#zw-q`、宫位槽 `#zw-dq`）；`profile.js` 收 `renderProfile`/`pfState` 及全部 `pf*` 闭包，唯一注册 `onReadingPersisted` 与 `resetProfileView`。
+- 适配器与 hook：`snapshot.js` 不认识 `zwS/zwRender`，仍只经 `Portal.features.ziwei.restoreSnapshot` 恢复视图状态；`reading.js` 的 `qboxFor` 读取 `Portal.features.ziwei.questionSelector` 替代紫微硬编码分支，缺省仍用 `QBOX_SEL`。`rerenderCurrentPage` 与 `closeNavigation` 留在入口（依赖 navigate/closeNav），`onReadingPersisted` 只调用 `Portal.features.profile.render()`，`resetProfileView` 重置 profile 模块私有的 `pfState`（含 `batchMode/selected` 等全部字段）。
+- 依赖方向：四个模块只绑定 `Portal.core/state/gate/ui/board/stage/storage/reading/snapshot/forms/account/api/hooks` 的公开别名，不复制 S、SSE、Board registry、表单或账号实现。缺任一基础命名空间立即抛错；重复注册立即抛错。`pfAuth` 使用账号模块 `Portal.account.profileAuth`，消除入口局部同名遮蔽。
+- 路由收口：`navigate` 删除旧 renderer fallback 映射，统一经 `Portal.features[feat]`；profile 与 ziwei 特例改由描述符的 `stageFeature/onRoute/restoreSnapshot` 表达，`huangli_pair` 别名仍复用 `huangli` 舞台并按 `huangli_pair` 存取快照。启动检查要求全部 14 个描述符就绪，任一模块缺件即 fail-closed。
+- 既有断言同步：按真实 bundle 边界反转 `test_portal_p4b_boundaries.py` 的“未迁移页面留在 SHELL”与 `test_portal_p2_boundaries.py` 的“入口注册 restoreSnapshot 适配器/紫微缓存键在 SHELL”断言，改到目标模块验证；这是同步设计，不是放宽。
+- 不变量：所有迁移函数文本原样保留，只改所在文件与别名来源；`Reading.rk`/`data-rk`、`storageVersion:2`、SSE `completed` 门、epoch/token 校验、紫微恢复顺序、`profile` 门闩与批量删除、DOM id 与视觉样式全部不变。
+- 验证计划：完成后跑全矩阵与 `VISUAL_MODE=verify`，120 个结构/样式指纹不回退；真实 AI/RAG 全 mock，不部署；独立提交形成 P4C 回退点。
+
 ### P5 收口
 
 - `portal.js` 只剩 L652–674 路由、L865–912 页面分发、L5341–5385 启动事件和入口编排。
