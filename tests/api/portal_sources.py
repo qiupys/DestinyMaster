@@ -55,10 +55,10 @@ MODULE_DEPENDENCIES = {
     "api.js": ("base.js", "storage.js"),
     "stage.js": ("base.js",),
     "board.js": ("base.js",),
-    "forms.js": ("base.js", "storage.js"),
+    "forms.js": ("base.js", "storage.js", "api.js", "stage.js"),
     "reading.js": ("stage.js", "board.js"),
     "snapshot.js": ("reading.js",),
-    "account.js": ("snapshot.js",),
+    "account.js": ("snapshot.js", "forms.js"),
 }
 for _feature_file in ("home.js", "profile.js", "admin.js",
                       "bazi.js", "ziwei.js", "meihua.js", "tarot.js", "liuyao.js",

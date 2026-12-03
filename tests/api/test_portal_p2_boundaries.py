@@ -70,10 +70,11 @@ class TestP2ModuleBoundaries(unittest.TestCase):
                     'ziwei: "zw-chart-v1"'):
             self.assertIn(key, storage)
         self.assertNotIn("zs-snap-", storage, "命盘缓存清理不得删除会话快照")
-        self.assertIn("Portal.storage.clearCharts()", SHELL)
+        self.assertIn("Portal.storage.clearCharts()", JS)
         self.assertIn('Portal.storage.chartKey("ziwei")', SHELL)
         self.assertNotIn('var ZW_STORE = "zw-chart-v1"', SHELL)
-        self.assertIn("Portal.snapshot.clearAll();", SHELL)
+        self.assertIn("Portal.snapshot.clearAll();", JS)
+        self.assertIn("Portal.account.restoreLocal();", SHELL)
 
 
 if __name__ == "__main__":

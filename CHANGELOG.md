@@ -11,6 +11,13 @@
 
 ---
 
+## v152 (2026-12-03)
+- [refactor][P3] 抽出 `portal/api.js`（唯一 profileRequest / PROFILE_REQUEST_OWNER）、`portal/forms.js`（出生、地点、双人、日期时间与分段控件）和 `portal/account.js`（档案单飞加载、登录注册、门禁、用户 UI）。入口 4,401→3,551 行，功能视图与 profile 仍到 P4；原 API 参数、localStorage 登录态和 core/gate 单例不变。
+- [refactor] 双人表单的 Partner 改为注入 plain raw，由 account 唯一适配器构 Core.Person 并交给 reading，forms 不持 Reading/Person。账号经 rerenderCurrentPage/resetProfileView/closeNavigation 三个具名回调跨层，仍保留同账号改名不清会话、A→B 清缓存和个人中心原分支。
+- [test] 先后固化 P3 测试方案、设计方案与 RED 基线；新增 4 项源码边界、12 项公共浏览器契约。覆盖出生/历法/地点/时间收集、双人同源、注册 tab 与移动宽度、必填、A 档案迟到、三种缺件 fail-closed。修正测试夹具用 Node 控制旧请求延迟，不靠嵌套页面 evaluate 或审批固定时延。
+- [test] 最终矩阵：API 130（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1/7、P2/12、P3/12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161；视觉 verify 123 PASS / 0 FAIL，120 个指纹不变。真实 AI 全 mock，未部署。
+- [docs] 本阶段独立 commit/push，保留 P2 `7922575` 回退点。拆分设计/测试方案、SOFTWARE_ENGINEERING、IMPLEMENTATION 同步模块职责与回调白名单。新增 API/forms/account 与入口资源 bump v152，其余模块和 CSS 不变。
+
 ## v151 (2026-12-03)
 - [refactor][P2] `portal/reading.js` 收编唯一 sessOf、归档、去重、Person 快照、完整 streamToUrl 与追问；`portal/snapshot.js` 收编快照保存/恢复/输出槽自愈，`portal/storage.js` 收编三类命盘缓存键。入口 5,118→4,401 行，原功能页面、账号/表单仍留到 P3/P4；不改 SSE 协议、Reading/Board、storageVersion:2 或快照键。
 - [refactor] base 持有唯一 Portal.hooks 容器。reading 通过具名 requireLogin/profileAuth/onReadingPersisted/saveStageSnap 消费上层依赖，snapshot 通过功能 restoreSnapshot 适配紫微原 zwS/zwRender，不反向依赖上层。原 noRefresh/profile 路由条件保持不变；失败、显式 completed:false 不保存。紫微 ZW_STORE 改从 storage.chartKey 派生，未登录清快照复用 snapshot.clearAll。

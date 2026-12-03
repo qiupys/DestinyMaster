@@ -123,7 +123,23 @@ P2 只允许迁移 `reading.js`、`snapshot.js`、`storage.js`；功能视图、
 
 新增 `test_portal_p2.js` 直接驱动公开模块接口，不创建第二套功能专属场景矩阵；真实 AI 继续 mock。P2 的函数级源码对照以 `4cf6da8` 为基线，定时器参数、忙键、归档与恢复顺序不得改变。
 
-## 5. P0 实施顺序与当前基线
+## 5. P3 阶段测试方案（先于设计与实现）
+
+P3 只迁 `api.js`、`forms.js`、`account.js`；P2 的 `7922575` 是回退点，功能与 profile 视图不动。
+
+| 编号 | 可执行断言 | 必须继续成立的契约 |
+|---|---|---|
+| P3-S1 | API/profile 档案请求捕获 profileId、token、owner、ticket；过期 Promise 返回 null，新响应只属当前账号 | 同 scope 代次、owner、A→B 隔离 |
+| P3-S2 | forms 生成/绑定出生、历法、三级出生地与日期时间控件；收集值与原 DOM id 完全一致 | 必填出生地、小时/分钟、无原生 datetime-local、三处共用字段 |
+| P3-S3 | pairFormBind 限用 api/profileRequest 与具名登录 hook；pairFormParams 通过注入 onPartner(raw) 透传，forms 无 new Person/new Reading/setPartner 实现 | AI 与用户填写同源，但 forms 不拥有 Reading |
+| P3-S4 | `setProfile/loadProfileBirth/renderUser/openAuth/doAuth/submitAuth/requireLogin/applyGate` 单一定义在 account；init 本地登录态和 storage 监听由入口唯一调用 | 登录后自动排盘、同账号改名不清会话、跨标签换号 |
+| P3-S5 | account 通过 `hooks.rerenderCurrentPage/resetProfileView/closeNavigation` 访问界面；个人中心 pfState 不迁入 account，也不能直接调用 navigate/renderProfile | 下层不反向持有页面或 profile 私有状态 |
+| P3-S6 | 打开 auth 默认为 login，注册 tab 才 `.is-reg`；切换后出生地/出生日期字段生成正常；桌面与移动宽度不变 | 600px 注册 / 420px 登录，移动收窄且不溢出 |
+| P3-S7 | 缺 api/forms/account 都 fail-closed；P2 的 stream、快照与缓存契约不变；原全矩阵与 120 个视觉指纹全过 | 迁移不是合并变更，不带业务回归 |
+
+新增 `test_portal_p3.js` 仅测公共模块与跨界适配，不复制 12 功能业务矩阵。先对未拆分的 `7922575` 验证预期 RED，再实现。P3 完成后独立 commit/push。
+
+## 6. P0 实施顺序与当前基线
 
 1. 先跑完整矩阵，记录当前阶段计数与耗时。
 2. 写 `portal_sources.py` 与 `test_portal_bundle.py`；在 `web/portal/` 不存在时仍读 `web/portal.js`，保证六处护栏可无感切换。
@@ -186,3 +202,15 @@ P2 只允许迁移 `reading.js`、`snapshot.js`、`storage.js`；功能视图、
 - 先修测试自身对原实现的错误假设：渐进依赖图不得提前要求 P3 forms；恢复测试不得误删待恢复快照；adapter 白名单仅允许具名 `restoreSnapshot/questionSelector`，不能反向读功能 renderer。断言强度不减。
 - 完整矩阵：API **126**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、P2 契约 12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161；`node tests/js/run_matrix.js` 全部通过。日志：`tests/matrix-final-p2.log`。
 - `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js`：**123 PASS / 0 FAIL**，120 个结构/计算样式指纹与基线一致，未刷新 `tests/frontend-baseline.json`。日志：`tests/visual-verify-p2.log`。纯前端模块与入口 bump v151；stage/board 保持 v150，CSS 未改。真实 AI 全 mock；未部署。
+
+### P3 实施与验收（v152，2026-12-03）
+
+- 先于实现记录 P3 静态 4 项和浏览器无三模块的预期 RED；设计确认后迁入 `portal/api.js`、`portal/forms.js`、`portal/account.js`。入口由 4,401 行降至 3,551 行，功能页面和个人中心未在本批迁移。
+- `profileRequest` 继续捕获发起时 profileId/token，并交给 owner/scope/ticket 门闩；仅一个 `PROFILE_REQUEST_OWNER` 位于 api。account 继续使用原 `S.profileBirthLoading` 单飞字段，同账号改名不清会话。
+- 所有出生、历法、地点、双人、日期时间控件原样迁出并导出兼容名，第二份 `segSet` 也收编在 forms。forms 只经 Portal.api 发起同一 `profile:pair-import` 请求，不持有 Reading 与账号实现。
+- 双人 `pairFormParams` 通过 onPartner 注入 plain raw 数据；account 唯一的适配器再以 `Core.Person` 冻结 Partner，沿用 `Portal.reading.setPartner`。不允许 forms 自己复制 Reading/Person 生命周期。
+- account 只经 rerenderCurrentPage/resetProfileView/closeNavigation 三个固定回调跨层：个人中心 pfState 仍由入口原实现代理恢复初始值，P4 才将注册与实现一起迁到 profile。登录、换号、storage 监听与 auth 弹层节点绑定仍各一次。
+- 新增 `test_portal_p3_boundaries.py` 4 项、`test_portal_p3.js` 12 项：出生/地点/时间收集、Partner 同源、login/reg 宽度、桌面/移动注册、出生地必填、A→B 迟到及三模块缺件。真实 AI/RAG 全 mock。
+- 修正 A→B 测试夹具的时序：不是路由内嵌 page.evaluate、也不靠固定 sleep，而由 Node 显式阻塞 A、等 B 完成、放行 A，确保“迟到”可重复。保持原请求隔离断言，不删测试或放宽覆盖。
+- 完整矩阵：API **130**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、P2 契约 12、P3 契约 12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161。日志：`tests/matrix-final-p3.log`，命令 `node tests/js/run_matrix.js` 全过。
+- 新模块与入口 bump v152，已迁移的 base/stage/board/reading/snapshot/storage 保持各自版本，CSS 未改。真实 AI 全 mock，未部署。- `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js`：**123 PASS / 0 FAIL**，120 个结构/计算样式指纹与基线一致，截图哈希漂移 59 为既有提示，未刷新基线。日志：`tests/visual-verify-p3.log`。新模块与入口 bump v152，CSS 未改；真实 AI 全 mock，未部署。

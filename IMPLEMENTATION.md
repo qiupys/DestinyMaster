@@ -41,7 +41,8 @@
 - **快照单仓位**（v148）：`ReadingSession.toJSON` 使用 `storageVersion:2`，每个运行时 Board 对象仅序列化一次；Reading 保存 `boardKey`，别名保存到 `boardAliases`，latestBoard 只保存键。WeakMap 防止同一 Board 的深拷贝重复；孤儿 Board 保存时补入仓库。恢复时新格式共享冻结对象，旧格式内嵌正文继续兼容；独立 Reading.toJSON 仍为完整自包含结构。仅改变持久化格式，不改 Board/rk/对话生命周期。
 - **portal 拆分测试基线与 P1 单例**（v149–v150）：`tests/api/portal_sources.py` 按固定清单、实际迁移集合与依赖图读取源码护栏，缺件或未登记模块 fail-closed。v150 新增 `portal/base.js`（唯一 S / gate / DOM 工具）、`stage.js`（舞台与 OUT_CACHE 唯一所有者）、`board.js`（Board 登记、纯投影与 putBoard）。入口只保留单例别名；快照通过 stage 窄接口读写输出槽。梅花/塔罗嵌套闭包的迟注册时机在 P1 保持，P4 再随功能整体迁移。前端 portal 与新增模块版本 bump v150，CSS 不变。
 - **portal 共享解读与快照模块**（v151）：`portal/reading.js` 统一 sessOf、轮次查找/归档、参与人、SSE 与追问，`portal/snapshot.js` 统一 epoch/token 快照、输出槽自愈和紫微视图恢复适配，`portal/storage.js` 统一三类命盘缓存键和清理。reading 以具名 Portal.hooks 消费账号、个人中心和保存回调，snapshot 通过 feature.restoreSnapshot 恢复原紫微视图；不新增状态源，不改 SSE 协议或 storageVersion:2。P2 新增 4 项源码边界和 12 项浏览器契约，覆盖 EOF/显式失败重试、hook 门闩、双人快照与三类缺件。入口/新增模块 v151，CSS 不变。
-`_dedupe_key` = 问题 + 完整 payload；前端 rk = 问题 + 确定性盘面身份（塔罗 deck、梅花卦象、六爻 when+deck、奇门 method+局、黄历日期+双人、八字出生参数+scope、紫微 chart id、占星生日+时分+出生地）。严格相等才算同轮。
+- **portal 表单/账号分离**（v152）：`portal/api.js` 是 profileRequest 和 owner 唯一所有者，`portal/forms.js` 是出生/历法/地点/双人/日期时间控件唯一所有者，`portal/account.js` 持有档案加载/登录注册/AI 门禁。双人表单将 Partner 原始数据回注 onPartner，由 account 适配器构造 Core.Person 后交给 reading；forms 不实例化 Person、不持 Reading。账号经三类具名回调请求当前页重绘、个人中心重置及关闭抽屉，不直接持有 pfState/router。P3 12 公共契约含 A→B 迟到、注册弹层桌面/移动和三模块缺件；API/静态新增至 130 项（12 项既有安全跳过），多终端回归保持 12 功能与视觉不变。
+- **去重 key**：`_dedupe_key` = 问题 + 完整 payload；前端 rk = 问题 + 确定性盘面身份（塔罗 deck、梅花卦象、六爻 when+deck、奇门 method+局、黄历日期+双人、八字出生参数+scope、紫微 chart id、占星生日+时分+出生地）。严格相等才算同轮。
 - **归档**：`archiveRound` 只归档含 `.p-ai` 的轮；双人合婚盘面/提问卡不被归档清空。
 - **追问**：全部走 `/api/history/followup`，带 hid + 问题，prompt 带此前要点保持结论一致；未登录不落盘、无追问条。
 

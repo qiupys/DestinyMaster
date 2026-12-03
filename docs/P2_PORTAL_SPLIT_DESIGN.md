@@ -239,6 +239,20 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 
 验收：注册弹窗宽度、双栏合婚行高、出生时间与地点必填、登录后自动排盘、跨标签换号。
 
+### P3 实施设计（测试先行确认后）
+
+以 `7922575` 为可回退基线，新增 `api.js`、`forms.js`、`account.js`，保持经典脚本固定顺序，不事先引入功能模块。迁移仍是非连续的源码块整体迁出，不把无关 UI 函数乘隙搬走。
+
+- **api**：`profileRequest`、唯一 `PROFILE_REQUEST_OWNER` 原样迁出。每次读取 profileId/token 后才创建 fetch，并以 gate 的 owner/scope/ticket 决定结果是否可落地。`Portal.api.profileRequest` 是共享函数，`profileOwner` 供 account 的单飞加载复用；feature 的 `stageEl()` owner 不变。
+- **forms**：从 `segBind/segVal` 到农历与日期时间控件整块迁出，补入原靠后声明的 `segSet`。原有 `CAL_ICON/LN_DAYS/GZ60/GEO_DATA/dp*/lp*` 仍是同一份。`birthFields* / placeFields* / pair* / dateTime* / openDateLookup / openLunarPicker` 以兼容原名导出，入口用别名保持现有功能调用。
+- `pairFormBind` 继续使用同一 `profileRequest(stageEl(), "profile:pair-import")`，登录守卫经 `Portal.hooks.requireLogin`；forms 不引用 account 实现。`pairFormParams` 构造 plain raw `{role,name,gender,birth}` 后调用注入的 `onPartner`，forms 不实例化 `Core.Person`，不写 Reading。
+- `Portal.forms.configure({onPartner})` 由 account 在装载后仅注册一次，回调执行 `Portal.reading.setPartner(new Portal.core.Person(raw))`。缺失注入不再静默丢 Partner，真正调用双人表单时明确报错；account 退出或重渲染不覆盖此稳定绑定。
+- **account**：迁入原 authParam、门禁、档案读取、setProfile/renderUser、openAuth/doAuth/submitAuth 与弹层节点绑定。`loadProfileBirth` 的方法名、单飞 ticket 与 `S.profileBirthLoading` 字段不变。`profileAuth` 在 account 产生与原 pfAuth 完全相同的无前导 `&` 字符串；P4 前入口 `pfAuth` 仅作别名。
+- `restoreLocal()` 原样负责 localStorage 登录态和未登录快照清理，只在入口启动末尾调用。storage 监听、modal x/mask 事件绑定仍各一次，监听回调走同一 `setProfile(p,{fromStorage:true})`。
+- account 通过 `Portal.hooks.rerenderCurrentPage()` 请求原页面分支：当前为 profile 时走原 renderProfile，否则 navigate(true)。`setProfile` 只在 accountChanged 调用，doAuth 保持每次成功调用。`resetProfileView()` 暂由入口写原 pfState 初始结构，P4 再迁注册；`closeNavigation()` 仅转交原 closeNav，不形成任意事件频道。
+
+测试：先确保新增 4 个源码边界和 P3 公共模块契约 RED→GREEN，再恢复全部 P2 生命周期、12 功能矩阵和视觉基线。通过后单独 commit/push，作为 P4 的唯一实施起点。
+
 ### P4 抽页面功能
 
 顺序按耦合从低到高：
@@ -292,4 +306,4 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 
 ## 10. 本批结论
 
-P0/P1/P2 已建立 bundle 读取、依赖图、启动单例、视觉基线，并依次抽出 base / stage / board 与 reading / snapshot / storage。四个本阶段 hook 保证解读层不反向调用账号、个人中心及会话保存实现，紫微快照通过具名功能适配器恢复原视图。功能视图、账号与表单仍未迁移，P3 只处理 api / forms / account，P4 才按真实耦合从低到高迁各页面；禁止把 P5 的入口收口混入这些批次。
+P0/P1/P2 已建立 bundle 读取、依赖图、启动单例、视觉基线，并依次抽出 base / stage / board 与 reading / snapshot / storage。四个本阶段 hook 保证解读层不反向调用账号、个人中心及会话保存实现，紫微快照通过具名功能适配器恢复原视图。功能视图、账号与表单仍未迁移，P3 只处理 api / forms / account，P4 才按真实耦合从低到高迁各页面；禁止把 P5 的入口收口混入这些批次。P3 已完成该边界：表单反注 Partner raw，账号只经具名页面回调访问个人中心/导航，profileRequest 身份捕获与单飞门闩保持原实现。P4 下一步先固定功能描述符、视图闭包与页面注册时序测试，再做机械迁移。
