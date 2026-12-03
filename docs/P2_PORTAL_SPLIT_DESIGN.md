@@ -339,3 +339,34 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 ## 10. 本批结论
 
 P0/P1/P2/P3 已建立 bundle 读取、依赖图、启动单例、视觉基线，并依次抽出 base / stage / board、reading / snapshot / storage 与 api / forms / account。具名 hook 和功能适配器隔开共享生命周期与页面私有实现。P4A 再迁首页、管理员、六爻/奇门及必要的共享 UI/表单片段，路由只优先读 descriptor，尚未迁功能仍由原函数映射兜底。qimen 的备注委托、admin 的内存口令和 Board projector 随功能迁移，未新增全局状态源。本批完整矩阵及视觉通过；下一步 P4B 只迁梅花、塔罗、占星、八字及相应闭包，遵守同样的 RED→设计→实现→全验证→独立提交顺序，P4C 再收口余留 renderer 与适配器，不提前混入 P5。
+
+## 11. v156 历法切换换算修复设计（P4C 后回归）
+
+### 11.1 边界与事实源
+
+- 农历算法唯一事实源是后端 `lunar_python`（`server/profile.py` 写入端已用其做农历→公历）。新增 `server/features/support_routes.py` 的 `convert_calendar(from, year, month, day)` 纯函数与 `GET /api/calendar/convert` 端点；前端不得内嵌任何农历表或换算算法。
+- `forms.js` 是唯一持有历法切换 UI 行为的模块；`birthFieldsBind(pfx, init)` 的 `applyCal` 从「只重绘」改为「用户点击时换算 + 重绘」。初始化路径（含 `init.calendar==="lunar"` 档案原值）**不触发**换算，保持档案原值不被覆盖。
+- 竞态用模块级 `calSeq` 序号：每次点击自增，异步回填前比对序号与当前 seg，只有最后一次点击胜出。
+- 降级：端点失败/非 2xx/解析失败一律 `warn("calendar.convert", e)` + `toast` 提示，seg 回滚到源历法，字段不改写。禁止 `catch(function () {})` 静默吞错。
+
+### 11.2 数据流
+
+1. 用户点 `-cal button[data-v=lunar|solar]` → `segSet` 切目标 + `calSeq++` + 读源字段：
+   - 源 solar：读 `#pfx-date`（YYYY-MM-DD）
+   - 源 lunar：读 `#pfx-ly/-lm/-ld`
+2. `fetch("/api/calendar/convert?from=<源>&y=&m=&d=")` → `{ok, calendar, year, month, day}`
+3. 回填前校验 `seq===calSeq && segVal(cal)===目标`：
+   - 目标 lunar：`birthSetLunar(pfx, y, m, d)`
+   - 目标 solar：`birthSetDate(pfx, y, m, d)`
+4. 失败：seg 回滚源值，`warn` + `toast`，字段原样。
+
+### 11.3 个人中心 reading '390'
+
+本地 v155 的 `resetProfileView` 已含 `selected: {}` 与 `batchMode: false`，属线上 v143 老版缺陷；不重复改产品代码，只加静态护栏（`test_calendar_convert.py::test_profile_reset_keeps_selected_field`）与浏览器 D6 回归锁定。线上生效需部署，由用户显式授权，本批不部署。
+
+### 11.4 不变量
+
+- 不改 DOM id / CSS class / 视觉 token；只 bump `forms.js` 版本号与 `index.html` 对应 `?v=`（沿用当前最高 v155 → v156）。
+- 不改 rk、Board、SSE、快照协议；不新增前端农历算法；不改 database schema。
+- 换算端点无副作用、不写库、不需登录（本地纯计算），与 `/api/huangli/month` 同层。
+- 每阶段 RED → 设计 → 实现 → 全矩阵 + 视觉 → 独立 commit/push；AI/RAG 全 mock。

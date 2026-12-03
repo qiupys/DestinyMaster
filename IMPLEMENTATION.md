@@ -69,3 +69,10 @@
 - 紫微统一走 `/api/ziwei/calc` + `/api/ziwei/deduce`，不再有独立 deduce 路由。无缓存命中时从请求出生参数确定性重算命盘，再用 async Node 获取今日/目标运限；目标运限为空应明确失败，不进入 prompt 生成。
 - **Markdown 显示边界**（v147，`web/markdown.js`）：marked 12.0.2 解析后用真实 DOM 白名单消毒；流式、完成、历史详情、追问四处只调 `SafeMarkdown.render`。允许表格/列表/粗斜体/安全链接，删除脚本、图片、iframe/SVG、`on*`、style 与 `javascript:` 链接。marked 缺失时转义为纯文本。
 - 前端 `streamToUrl` 检测响应 content-type：非 `text/event-stream` 的 JSON 错误直接显示 `error` 文字。
+
+## 7. 历法切换换算与个人中心回归（v156）
+
+- 后端 `server/features/support_routes.py` 新增 `convert_calendar(from_cal, year, month, day)` 与 `GET /api/calendar/convert`（Query 别名 `from/y/m/d`），复用 `lunar_python` 双向换算；非法日期返回 `ok:false` 并留痕，不抛 500、不写库、免登录。
+- 前端 `web/portal/forms.js` 的 `birthFieldsBind` 改为用户点击 `-cal` 按钮时经 `convertCalendar` 异步换算：源 solar 读 `#pfx-date`、源 lunar 读 `#pfx-ly/-lm/-ld`，回填目标字段并重绘按钮。`calSeq` 序号门闩防连点竞态；失败 `warn("calendar.convert")` + toast + seg 回滚，字段不改写。初始化（含档案农历原值）只重绘不换算，避免覆盖档案。
+- 个人中心 `reading '390'` 为线上 v143 老版 `resetProfileView` 漏 `selected` 字段；本地 v155 已补齐，本批仅加静态护栏与浏览器 D6 回归，不改产品代码。线上生效需单独部署（待用户授权）。
+- 验证：新增 `tests/api/test_calendar_convert.py`（5）与 `tests/js/test_calendar_switch.js`（10），接入 run_matrix.js；API 144 / 12 项既有安全跳过，历法 10/10，完整矩阵全部阶段通过；视觉 verify 123 PASS / 0 FAIL。

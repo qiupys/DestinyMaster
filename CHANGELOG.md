@@ -11,6 +11,15 @@
 
 ---
 
+## v156 (2026-12-03)
+- [fix] 历法切换换算：导入本人信息（公历）后切农历，原 `applyCal` 只重绘按钮文字，`-ly/-lm/-ld` 停留默认 `1990/1/1`，`birthCollect` 收集错误农历日期会算错盘。新增后端 `convert_calendar` + `GET /api/calendar/convert`（农历算法唯一事实源 `lunar_python`，无副作用/免登录），`forms.js` 用户点击切历时异步换算回填，初始化档案农历原值不被覆盖。
+- [fix] 竞态与降级：`calSeq` 序号门闩保证快速连点只有最后一次回填生效；换算失败 `console.warn("calendar.convert")` 留痕 + toast 提示 + seg 回滚源历法、字段不改写，无静默吞错。
+- [test] 新增 `tests/api/test_calendar_convert.py`（5 项：往返/非法输入/端点注册/前端护栏/profile selected）与 `tests/js/test_calendar_switch.js`（10 项：公历↔农历往返、初始化保原值、竞态、降级、个人中心 id=390 不崩），接入 run_matrix.js。
+- [docs] 测试方案 7 节、实施设计 11 节记录 RED→设计→实现全链路；个人中心 `reading '390'` 确认为线上 v143 老版 `resetProfileView` 漏 `selected` 缺陷，本地 v155 已补齐，本批加静态+浏览器回归锁定，线上生效需部署（待用户授权）。
+- 验证：完整矩阵全部阶段通过（API 144 / 12 项既有安全跳过、历法 10、其余阶段与 v155 基线一致），视觉 verify 123 PASS / 0 FAIL、120 指纹一致；AI/RAG 全 mock，未部署。回退点 `88ef64f`（v155/P4C）。
+
+---
+
 ## v155 (2026-12-03)
 - [refactor][P4C] 新增 `portal/features/huangli.js`、`portal/features/marriage.js`、`portal/features/ziwei.js`、`portal/profile.js`，黄历（含 `huangli_pair` 共用舞台）、三组合婚、紫微全闭包、个人中心整体迁入，入口 2,034→约 220 行。14 个导航功能全部经 `Portal.features[feat]` 描述符路由，旧 renderer fallback 映射删除；入口只做启动、路由与 rerenderCurrentPage/closeNavigation 具名 hook 编排。
 - [refactor] 黄历双描述符保留 `stageFeature:"huangli"` 与 `onRoute`，`#/huangli_pair` 仍复用同一舞台与日历/历注节点、快照按 `huangli_pair` 独立归属；紫微描述符提供 `restoreSnapshot` 与 `questionSelector`（命格 `#zw-q`/宫位 `#zw-dq`）两个适配器，snapshot.js 与 reading.js 只经适配器访问视图实现，不认识 `zwS/zwRender`；profile 模块唯一注册 `onReadingPersisted/resetProfileView`。所有迁移函数文本逐字等价，rk、Board、SSE `completed` 门、epoch/token、`storageVersion:2`、DOM 与样式未改。

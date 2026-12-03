@@ -292,3 +292,39 @@ GREEN 记录：P4B 静态/装载护栏 33/33；浏览器 18/18，日志 `tests/p
 - 修正 P4C 两处测试观测点：舞台 `ready=1` 复用分支不调 render，测试先清 ready 标记强制走 render；`onReadingPersisted` 调模块闭包 `renderProfile` 而非描述符属性，改为观测真实重绘（marker 被移除）。产品代码未因测试改动。
 - 发现并修复一处真实设计缺陷：reading.js 初版直接读 `Portal.features[S.feature]` 触发"下层不反向依赖上层"护栏，改为护栏已登记的 `Portal.features[S.feature].questionSelector` 具名适配器形式；HTML 脚本顺序对齐 `MODULE_PATHS` 登记顺序。
 - 完整矩阵：API **139**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1/7、P2/12、P3/12、P4A/14、P4B/18、P4C/12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161，全部通过；日志 `tests/p4c-matrix.log`。视觉 verify **123 PASS / 0 FAIL**，120 指纹一致；日志 `tests/visual-verify-p4c.log`。真实 AI/RAG 全 mock，未部署，P4C 独立提交形成回退点。
+
+## 7. P4C 后回归修复测试方案（v156，2026-12-03）
+
+### 7.1 背景与复现事实
+
+用户线上反馈两处问题，本地复现后确认性质不同：
+
+- **个人中心 `Cannot read properties of undefined (reading '390')`**：线上加载 `portal.js?v=143`（P0 前老版），老版 `resetProfileView` 重置 `pfState` 时漏 `selected` 字段；带 id=390 的历史记录进入 `paintProfile` 时 `pfState.selected[390]` 崩溃。本地 v155 迁移时已按审计建议补齐 `selected: {}`；用 mock 历史 id=390 + 触发 `resetProfileView` + 进个人中心复现，无错误。**修复已在代码库，线上需部署后生效**。
+- **导入本人信息后切农历，日期不换算**：v155 本地稳定复现。导入公历 1990-06-15 后点农历，`-ly/-lm/-ld` 仍为默认 `1990/1/1`，`birthCollect` 收集到错误农历日期（会算错盘）。根因 `forms.js` 的 `applyCal()` 只调 `refreshBirthBtn` 重绘按钮文字，不做历法换算。
+
+### 7.2 测试矩阵（先于设计与实现）
+
+**A. 后端换算端点（新增 `tests/api/test_calendar_convert.py`）**
+- C1 `lunar_python` 双向往返：公历 1990-06-15 → 农历 1990-5-23 → 公历 1990-06-15；跨年 2000-01-01 → 农历 1999-11-25 往返一致。
+- C2 端点 `GET /api/calendar/convert?from=solar|lunar&y=&m=&d=` 返回 `ok:true` 与目标三元组；非法参数（月 13、非数字、超范围）返回 `ok:false`，不抛 500。
+- C3 静态护栏：`forms.js` 声明换算法与竞态/降级留痕；`resetProfileView` 重置字面量必须含 `selected: {}`（防老版缺陷回归）。
+
+**B. 浏览器契约（新增 `tests/js/test_calendar_switch.js`，接入 run_matrix.js）**
+- D1 合婚页导入本人信息（公历 1990-06-15）→ 点农历 → `-ly/-lm/-ld` 变为 `1990/5/23`、按钮文字 `农历 一九九〇年五月廿三`、`birthCollect` 返回 `calendar:"lunar"` + 换算值。
+- D2 从农历切回阳历 → `-date` 回到 `1990-06-15`、`birthCollect` 返回 `calendar:"solar"` + 公历值（往返一致）。
+- D3 档案原本是农历（导入时 `init.calendar:"lunar"`）不被初始化换算覆盖原值；只有用户点击切换才换算。
+- D4 竞态：快速连点 阳历→农历→阳历，最终字段与最后一次点击一致，无中途结果回填（序号 token 门闩）。
+- D5 降级：mock 换算端点 500，按钮 seg 回滚到原历法、字段不被改写、`console.warn` 留痕、toast 提示；不静默吞错。
+- D6 个人中心回归：mock 历史 id=390 + 触发 `resetProfileView` + 进个人中心 → `#pf-body` 正常渲染历史卡、无 pageerror；验证 `selected` 字段已补齐。
+
+**C. 停止条件**
+- 任何一项失败先定位是夹具还是产品；修夹具需有证据且不放宽断言。
+- 换算端点不得引入独立农历算法源（必须复用 `lunar_python`）。
+- 全矩阵 + 视觉 verify 必须零回退；AI/RAG 全 mock，不部署。
+
+### v156 实施与验收（2026-12-03）
+
+- 复现固化：`reading '390'` 用 mock 历史 id=390 + `resetProfileView` 确认本地 v155 无错、线上 v143 老版漏 `selected`；农历用导入公历 1990-06-15 后切农历，字段变 `1990/1/1`、`birthCollect` 拿到错误农历，确认会算错盘。
+- RED：API 4/5 失败（端点/helper/前端护栏缺失，profile selected 1 项通过证明修复在位）；浏览器 4/10 失败（换算、竞态、降级），6 项行为不变量通过。日志 `tests/calendar-red.log`。
+- 实现期真实缺陷修正：端点首版 Query 用 `year/month/day` 而前端发 `y/m/d`，浏览器契约抓到 HTTP 422 → 端点参数别名对齐；前端首版 `applyCal` 删除后遗漏初始化调用，改 `refreshBirthBtn`。均为实现缺陷，非放宽测试。
+- GREEN：API 5/5、浏览器 10/10；完整矩阵全部阶段通过（API 144 / 12 skip，历法 10，其余与 v155 一致）；视觉 verify 123 PASS / 0 FAIL、120 指纹一致。日志 `tests/calendar-green.log`、`tests/v156-matrix.log`、`tests/visual-verify-v156.log`。AI/RAG 全 mock，未部署。

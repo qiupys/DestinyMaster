@@ -16,7 +16,50 @@ import rag_kb
 import tarot
 from features import common, context
 
+import logging
+
 router = APIRouter()
+_log = logging.getLogger(__name__)
+
+
+def convert_calendar(from_cal: str, year: int, month: int, day: int) -> dict:
+    """公历↔农历单点换算。农历算法唯一事实源是 lunar_python，前端不另造算法。
+
+    from_cal="solar" 时 (year,month,day) 是公历，返回农历；
+    from_cal="lunar" 时是农历，返回公历。非法日期返回 ok:false 而非抛 500。
+    """
+    if from_cal not in ("solar", "lunar"):
+        return {"ok": False, "error": "from 必须是 solar 或 lunar"}
+    try:
+        year, month, day = int(year), int(month), int(day)
+        if not (1901 <= year <= 2099 and 1 <= month <= 12 and 1 <= day <= 31):
+            return {"ok": False, "error": "日期超出支持范围"}
+        from lunar_python import Lunar, Solar
+
+        if from_cal == "solar":
+            lunar = Solar.fromYmd(year, month, day).getLunar()
+            out = (lunar.getYear(), lunar.getMonth(), lunar.getDay())
+        else:
+            solar = Lunar.fromYmd(year, month, day).getSolar()
+            out = (solar.getYear(), solar.getMonth(), solar.getDay())
+        return {"ok": True, "from": from_cal,
+                "year": out[0], "month": out[1], "day": out[2]}
+    except (ValueError, TypeError) as e:
+        _log.warning("历法换算参数非法 from=%s y=%s m=%s d=%s", from_cal, year, month, day)
+        return {"ok": False, "error": "日期不合法"}
+    except Exception as e:
+        # lunar_python 对不存在的日期（如 2 月 30 日）抛裸 Exception，统一转成 ok:false 留痕。
+        _log.warning("历法换算失败 from=%s y=%s m=%s d=%s: %s", from_cal, year, month, day, e)
+        return {"ok": False, "error": "日期不合法或超出范围"}
+
+
+@router.get("/api/calendar/convert")
+async def api_calendar_convert(from_cal: str = Query(..., alias="from"),
+                               year: int = Query(..., alias="y"),
+                               month: int = Query(..., alias="m"),
+                               day: int = Query(..., alias="d")):
+    """历法切换时的单点换算，无副作用、不需登录。参数名与前端 forms.js 一致（y/m/d）。"""
+    return convert_calendar(from_cal, year, month, day)
 
 
 def _prior_rounds(item: dict, recent: list[dict]) -> list[dict]:

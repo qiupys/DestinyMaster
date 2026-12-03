@@ -135,12 +135,49 @@
     $("#" + pfx + "-ly").value = y; $("#" + pfx + "-lm").value = m; $("#" + pfx + "-ld").value = d;
     refreshBirthBtn(pfx);
   }
+  /* 历法切换换算：农历算法唯一事实源在后端 lunar_python，前端只发单点换算请求。
+     calSeq 是全局序号门闩——快速连点只有最后一次的回填生效，避免中途结果覆盖。 */
+  var calSeq = 0;
+  function convertCalendar(pfx, target, seq) {
+    var cal = $("#" + pfx + "-cal");
+    var source = target === "lunar" ? "solar" : "lunar";
+    var year, month, day;
+    if (source === "solar") {
+      var v = ($("#" + pfx + "-date").value || "").split("-");
+      year = +v[0]; month = +v[1]; day = +v[2];
+    } else {
+      year = +$("#" + pfx + "-ly").value; month = +$("#" + pfx + "-lm").value; day = +$("#" + pfx + "-ld").value;
+    }
+    if (!year || !month || !day) { warn("calendar.convert", "源日期不完整"); return; }
+    fetch("/api/calendar/convert?from=" + source + "&y=" + year + "&m=" + month + "&d=" + day)
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (d) {
+        if (seq !== calSeq || segVal(cal) !== target) return;  // 竞态：仅最后一次点击胜出
+        if (!d || !d.ok) throw new Error((d && d.error) || "换算失败");
+        if (target === "lunar") birthSetLunar(pfx, d.year, d.month, d.day);
+        else birthSetDate(pfx, d.year, d.month, d.day);
+        refreshBirthBtn(pfx);
+      })
+      .catch(function (e) {
+        warn("calendar.convert", e);
+        if (seq !== calSeq) return;
+        segSet(cal, source);  // 失败回滚 seg，字段不改写
+        refreshBirthBtn(pfx);
+        if (toast) toast("历法换算失败，已恢复原输入");
+      });
+  }
   // 绑定控件组行为；init = {mode, calendar, year, month, day, hour, minute, know_time, pillars}
   function birthFieldsBind(pfx, init) {
     var cal = (init && init.calendar) || "solar";
-    function applyCal() { refreshBirthBtn(pfx); }
     $$("#" + pfx + "-cal button").forEach(function (b) {
-      b.onclick = function () { segSet($("#" + pfx + "-cal"), b.dataset.v); applyCal(); };
+      b.onclick = function () {
+        var target = b.dataset.v;
+        if (segVal($("#" + pfx + "-cal")) === target) return;
+        // 先确认源日期存在，再切换并换算；初始化路径（下方 init 分支）不触发换算。
+        var seq = ++calSeq;
+        segSet($("#" + pfx + "-cal"), target);
+        convertCalendar(pfx, target, seq);
+      };
     });
     $("#" + pfx + "-datebtn").onclick = function () {
       if (segVal($("#" + pfx + "-cal")) === "lunar") openLunarPicker(pfx);
@@ -184,7 +221,7 @@
       if (init.minute != null) $("#" + pfx + "-minute").value = String(init.minute);
       $("#" + pfx + "-knowtime").checked = init.know_time !== false;
     }
-    applyCal(); applyTime(); applyMode();
+    refreshBirthBtn(pfx); applyTime(); applyMode();
   }
   // 收集控件组数值；日期方式 {mode:"date", calendar, year, month, day, hour, minute, know_time}
   // 八字方式 {mode:"bazi", pillar_year, pillar_month, pillar_day, pillar_time}
@@ -626,6 +663,7 @@
     segBind: segBind, segVal: segVal, segSet: segSet,
     birthFieldsHTML: birthFieldsHTML, birthFieldsBind: birthFieldsBind, birthCollect: birthCollect,
     refreshBirthBtn: refreshBirthBtn, birthSetDate: birthSetDate, birthSetLunar: birthSetLunar,
+    convertCalendar: convertCalendar,
     placeFieldsHTML: placeFieldsHTML, placeFieldsBind: placeFieldsBind, placeCollect: placeCollect,
     pairFormHTML: pairFormHTML, pairFormBind: pairFormBind, pairFormParams: pairFormParams,
     openDateLookup: openDateLookup, dateTimeHTML: dateTimeHTML,
