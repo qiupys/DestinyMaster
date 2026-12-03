@@ -11,6 +11,13 @@
 
 ---
 
+## v151 (2026-12-03)
+- [refactor][P2] `portal/reading.js` 收编唯一 sessOf、归档、去重、Person 快照、完整 streamToUrl 与追问；`portal/snapshot.js` 收编快照保存/恢复/输出槽自愈，`portal/storage.js` 收编三类命盘缓存键。入口 5,118→4,401 行，原功能页面、账号/表单仍留到 P3/P4；不改 SSE 协议、Reading/Board、storageVersion:2 或快照键。
+- [refactor] base 持有唯一 Portal.hooks 容器。reading 通过具名 requireLogin/profileAuth/onReadingPersisted/saveStageSnap 消费上层依赖，snapshot 通过功能 restoreSnapshot 适配紫微原 zwS/zwRender，不反向依赖上层。原 noRefresh/profile 路由条件保持不变；失败、显式 completed:false 不保存。紫微 ZW_STORE 改从 storage.chartKey 派生，未登录清快照复用 snapshot.clearAll。
+- [test] 测试先行：新 P2 静态 4 项与浏览器契约先在未拆分支架上复现失败，设计确认后机械迁移；31 个迁出函数与基线等价。新增 `test_portal_p2_boundaries.py` 与 `test_portal_p2.js` 12/12（EOF/显式失败后重试、完成保存、hook 条件、参与人、双人快照、缓存键、三模块缺件）；修正测试侧过早依赖 forms 和误删恢复快照的错误假设。
+- [test] 最终矩阵：API 126（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、P2 契约 12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161；视觉 verify 123 PASS / 0 FAIL，120 个指纹不变。真实 AI 全 mock，未部署。
+- [docs] P2 测试方案补充五个跨层回调、依赖图与实际恢复顺序；SOFTWARE_ENGINEERING / IMPLEMENTATION 同步所有权。新增模块/base/portal.js bump v151，stage/board v150 不变，CSS 未改。
+
 ## v150 (2026-12-03)
 - [refactor][P1] portal.js 首批等价拆包：新增 `web/portal/base.js`（唯一 S / RequestGate 单例 / DOM 工具）、`stage.js`（舞台、重绘保护、OUT_CACHE 唯一所有者）与 `board.js`（Board registry、纯 Board 投影、putBoard）。入口只保留指向单例的别名；快照原格式、Reading/rk、SSE 状态机、功能页面与 CSS 不变。快照改为通过 `outputSnapshot` / `restoreOutput` 读写输出节点，不再直接持有 OUT_CACHE 字典。
 - [test] bundle 读取器适配真实渐进阶段：只扫描已迁移模块，不强制未来空壳；缺 HTML 引用、目录未登记 JS、依赖未先加载均 fail-closed。新增 `test_portal_boot.js` 7 项启动级检查，直接核对单例身份、首屏实际注册调用、舞台节点保活、重复 render 与缺模块失败。代码级剔除注释空白对照 22 个迁移函数全等价。

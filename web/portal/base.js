@@ -37,5 +37,6 @@
   Portal.gate = new window.RequestGate();
   Portal.ui = { $: $, $$: $$, esc: esc, warn: warn, toast: toast };
   Portal.features = Object.create(null); // P4 起功能只注册渲染器，不接管共享解读状态。
+  Portal.hooks = Portal.hooks || {};
   window.Portal = Portal;
 })();

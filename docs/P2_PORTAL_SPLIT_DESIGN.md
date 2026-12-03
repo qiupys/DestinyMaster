@@ -140,19 +140,23 @@ Portal.hooks.rerenderCurrentPage = function () { navigate(S.feature, true); };
 
 ### 4.7 解读链路与快照/个人中心的互相调用
 
-现状还有三个容易被忽略的回环：
+现状还有五个容易被忽略的跨层回环（后两个由 P2 迁移代码时发现，按真实源码补齐）：
 
 - `streamToUrl` 在完成后调用 `saveStageSnap`（L3409–3410）；
-- 历史追问完成后按当前 feature 调用 `renderProfile`（L3404）；
+- 具有个人中心路由条件的解读完成后调用 `renderProfile`（L3404，受 `noRefresh` 约束）；
 - `qboxFor` 把紫微的两个提问框特判写在公共函数里（L3094–3096）。
+- `streamToUrl` 调用 `requireLogin()`，实际实现仍在账号闭包。
+- `bindFollowBar` 调用 `pfAuth()`，实际实现仍在个人中心闭包。
 
-处理为三个固定接口，不引入事件总线：
+处理为五个固定接口，不引入事件总线：
 
 - `Portal.hooks.saveStageSnap`：由 snapshot 注册；reading 只在完成时调用，不直接 import snapshot；
 - `Portal.hooks.onReadingPersisted`：由 profile 注册；未在个人中心时保持空操作，不改变现有刷新语义；
 - 功能注册表可选 `questionSelector(container)`：紫微接管槽位选择，其它功能默认读 `Core.def(...).qbox`。
+- `Portal.hooks.requireLogin`：P2 由入口原账号守卫直接注入，P3 改由 account 模块注入；阅读层不得自定义免登录降级。
+- `Portal.hooks.profileAuth`：P2 由入口原 `pfAuth` 注入，P4 随个人中心所有者迁移；追问参数序列化保持原样。
 
-这些回调只在用户发起解读时执行，模块加载阶段不会运行。禁止再扩张成任意字符串频道。除上述具名接口外，下层不得引用上层功能函数。
+`onReadingPersisted` 保留源码的真实条件 `!noRefresh && S.feature === "profile"`，不是无条件给所有追问刷新个人中心。上述回调只在用户发起解读时执行，模块加载阶段不会运行。禁止再扩张成任意字符串频道。除上述具名接口外，下层不得引用上层功能函数。
 
 ### 4.8 视图私有状态与表单适配
 
@@ -211,6 +215,21 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 3. `storage.js`：命盘缓存键与清理。
 
 验收：断流失败与同轮重试、completed 门、归档只读、历史追问、刷新清空、A→B 换号、乱序响应全部通过。**此处不改变任何流协议。**
+
+### P2 实施设计（测试先行确认后）
+
+新增 `storage.js → reading.js → snapshot.js`，顺序仍由 HTML 与依赖图共同锁定。它们是原代码的块级迁移，不创建空壳、不改异步执行顺序：
+
+- `Portal.storage`：`getChart/setChart/clearCharts`；`CHART_CACHE` 是唯一位于 storage 中的三键事实源，入口 `profileBirthChanged` 与 `clearUserData` 共用 `clearCharts`。
+- `Portal.reading`：迁出 `sessOf`、重绘归档、选择器派生表、轮次查找/归档、新提问准备、Person 快照、完整 `streamToUrl`、追问绑定与重绑。入口通过同名局部别名供尚未迁移的功能继续使用；`_partnerDraft` 只有这一份。
+- `Portal.snapshot`：迁出保存、恢复、输出槽自愈与快照清理。保存时仍由 `Core.serializeFeature` 产出 `storageVersion:2`，外层 key、字段、`snapRestored` 标记与 100ms × 20 次等待全部不变。
+- `Portal.hooks` 由 base 只创建一次并具有固定成员：`saveStageSnap`、`onReadingPersisted`、`requireLogin`、`profileAuth`、`rerenderCurrentPage`、`resetProfileView`。这是显式依赖表，不是事件总线；P2 只注册前四个，后两个到 P3/P4 才注册。
+- `streamToUrl` 内的 `requireLogin()` 改为 `Portal.hooks.requireLogin()`，追问 URL 的 `pfAuth()` 改为 `Portal.hooks.profileAuth()`；入口分别以原有函数直接注入。缺 hook 在真正发起用户操作时明确抛错，不得静默跳过鉴权。
+- `!noRefresh && S.feature === "profile"` 的原判断原地保留，只把 `renderProfile()` 替换为 `onReadingPersisted()`；不打穿 noRefresh，不在首轮 feature 页额外刷新个人中心。`finish()` 成功后才调 `saveStageSnap`，失败路径完全不调。
+- snapshot 通过 `Portal.reading.rootSelector/rebindFollows` 使用下层能力；`Core.restoreFeature → feature.restoreSnapshot → 输出槽 → 归档 → rebindFollows` 的顺序不变。P2 的 `Portal.features.ziwei.restoreSnapshot` 在入口中配置，仍调用原 `zwS/zwRender`；snapshot 不直接认识紫微。
+- `snapshot.js` 只注册一次 `Portal.hooks.saveStageSnap = Portal.snapshot.save`，避免回调链自引用。入口继续负责首次 navigate 和全部已有事件；本阶段不迁 `api/forms/account/home/profile/admin`、不迁任何功能 Board 闭包。
+
+实现后先跑新增静态/浏览器契约，再跑原矩阵和视觉，函数级比对只接受上述 hook 与适配器差异；通过后形成 P2 独立提交并 push，commit 即 P3 回退点。
 
 ### P3 抽表单与账号
 
@@ -273,4 +292,4 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 
 ## 10. 本批结论
 
-P0/P1 已建立 bundle 读取、依赖图、启动单例、视觉基线，并抽出 base / stage / board；纯函数迁移保证了归档摘要与重绘保护的实际行为。下一步应只做 P2 的 reading / snapshot / storage，新增具名 hook 断开 SSE→snapshot、历史→profile 的回环；`streamToUrl` 全状态机一次迁移，不与功能文件或紫微视图同批。紫微与个人中心仍放最后。
+P0/P1/P2 已建立 bundle 读取、依赖图、启动单例、视觉基线，并依次抽出 base / stage / board 与 reading / snapshot / storage。四个本阶段 hook 保证解读层不反向调用账号、个人中心及会话保存实现，紫微快照通过具名功能适配器恢复原视图。功能视图、账号与表单仍未迁移，P3 只处理 api / forms / account，P4 才按真实耦合从低到高迁各页面；禁止把 P5 的入口收口混入这些批次。

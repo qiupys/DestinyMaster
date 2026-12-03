@@ -2,7 +2,7 @@
 
 日期：2026-12-02。基线：提交 `c20abf6`（v148 + 拆分设计文档）。
 执行顺序：**测试方案 → 当前基线 → 设计方案 → 工程实现 → 完整矩阵**。
-范围：`portal.js` 渐进拆分为 `web/portal/**/*.js`；只改测试基础设施、测试清单和文档，不在本批搬产品函数。真实模型继续 mock；命理确定性计算与紫微 JSON 契约按现有测试口径运行，不部署、不 push。
+范围：`portal.js` 渐进拆分为 `web/portal/**/*.js`。P0 建立测试基线，P1/P2 分批搬移产品函数；后文各阶段保留当时的范围记录。真实模型继续 mock；确定性计算与紫微 JSON 契约按现有口径验证，不部署。P0/P1 基线与 P2/P3/P4 均独立提交、push，上一阶段 commit 即回退点。
 
 ## 1. 风险到断言的映射
 
@@ -105,7 +105,25 @@ count(symbol)       返回 bundle 中符号出现次数
 - 不引入 React/Vue/TypeScript/构建工具；不把 SSE 状态机搬进事件总线；不改 `Reading.rk`、`data-rk`、`storageVersion:2`、dedupe key。
 - 不趁拆分修 `S.busy=false` 等噪声，不改后端协议与 CSS token。
 
-## 4. P0 实施顺序与当前基线
+## 4. P2 阶段测试方案（先于设计与实现）
+
+P2 只允许迁移 `reading.js`、`snapshot.js`、`storage.js`；功能视图、紫微实现、个人中心和账号仍在入口。测试先锁定现有生命周期，再写模块边界设计。
+
+| 编号 | 可执行断言 | 失败时必须拦截的回归 |
+|---|---|---|
+| P2-S1 | `streamToUrl` 仅一份；`sessOf/archiveRound/prepareNewQuestion`、参与人、追问辅助函数均在 reading；入口只有单例别名 | 复制 SSE 状态机或会话定位分支 |
+| P2-S2 | mock 第一次 SSE 只有 delta 后 EOF：失败卡、`sess.abort`、无保存 hook、busy 释放；同问题同 rk 重试且 completed 才成功 | `[DONE]`/EOF 冒充完成、失败轮占位、同轮不能重试 |
+| P2-S3 | reading 只经 `Portal.hooks.saveStageSnap/onReadingPersisted/requireLogin/profileAuth` 访问上层；后两者由入口原实现注入；不存在 `renderProfile/pfAuth/requireLogin/saveStageSnap` 的直接调用 | 下层反向依赖、鉴权被绕过、历史刷新语义改变 |
+| P2-S4 | completed 后快照 hook 按 Reading 所属 feature 调用；`onReadingPersisted` 继续受原 `!noRefresh && S.feature === "profile"` 条件控制，不扩大触发时机 | 快照存错功能或给个人中心引入额外刷新 |
+| P2-S5 | `saveStageSnap` 仍写原 `zs-snap-<feature>-<uid>`、相同字段与 storageVersion；恢复前校验 epoch/token，失效立即删除；`restoreOutputsOnly` 不重绘紫微盘面 | 快照格式漂移、跨刷新/账号串话、自愈覆盖盘面 |
+| P2-S6 | snapshot 只能通过 `Portal.features[feature].restoreSnapshot(state)` 恢复视图；P2 入口注册的紫微适配仍调用唯一 `zwS/zwRender`；snapshot 内不得出现这两个函数 | 通用快照层反向依赖紫微实现 |
+| P2-S7 | `bz-chart-v1/as-chart-v1/zw-chart-v1` 三键原样保留；storage 返回相同 JSON/null；清理仅删这三键，不删 `zs-snap-*` | 登录后算盘失效、错误清空对话 |
+| P2-S8 | 新增模块缺依赖明确抛错；缺 storage/reading/snapshot 时入口 fail-closed；目录与 HTML 双集合及依赖图全过 | 文件加了没装、模块残缺仍继续启动 |
+| P2-R1 | 既有 API/对象/契约/变异/隔离/高频/12 功能链路、120 个视觉指纹全过 | 任一行为或视觉回归均不得 push 本阶段 |
+
+新增 `test_portal_p2.js` 直接驱动公开模块接口，不创建第二套功能专属场景矩阵；真实 AI 继续 mock。P2 的函数级源码对照以 `4cf6da8` 为基线，定时器参数、忙键、归档与恢复顺序不得改变。
+
+## 5. P0 实施顺序与当前基线
 
 1. 先跑完整矩阵，记录当前阶段计数与耗时。
 2. 写 `portal_sources.py` 与 `test_portal_bundle.py`；在 `web/portal/` 不存在时仍读 `web/portal.js`，保证六处护栏可无感切换。
@@ -155,4 +173,16 @@ count(symbol)       返回 bundle 中符号出现次数
 - 发现原设计把四个闭包都描述为首屏前注册不准确：六爻/奇门在顶层，梅花/塔罗嵌套在自己的 render 中。P1 依照真实源码保留迟注册；register 保留旧直接赋值的替换语义，重复 render 不把新闭包误判为冲突。P4 才把这些实现和依赖一起迁出并改为加载前注册。
 - 最终完整矩阵：`node tests/js/run_matrix.js` 全部通过。API **122**（含新增 reader/依赖图 3 项，12 项既有安全跳过）、Markdown 9、请求代次 14、视觉清单 9、P1 启动 7、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161。日志：`tests/matrix-final-p1-complete.log`。
 - `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js` **123 PASS / 0 FAIL**，120 个指纹完全一致；未重新 capture、未改 `tests/frontend-baseline.json`。PNG 哈希漂移 59 仍为既有环境噪声，仅记录，不作为判定条件。日志：`tests/visual-verify-p1.log`。
-- 实际 AI 调用始终 mock；未部署、未 push。P2–P5 未执行。下一阶段须用 `Portal.hooks.saveStageSnap` / `onReadingPersisted` 切断原规划中的 reading→snapshot/profile 回环，不能直接依赖上层。
+- 实际 AI 调用始终 mock；未部署。P0/P1 当时未 push，后续已作为同一回退基线提交。下一阶段须用 `Portal.hooks.saveStageSnap` / `onReadingPersisted` 切断原规划中的 reading→snapshot/profile 回环，不能直接依赖上层。
+
+### P2 实施与验收（v151，2026-12-03）
+
+- 先执行新增测试并记录预期 RED：P2 静态边界 4/4 fail（模块尚未迁移），浏览器报告三个公开命名空间缺失。设计确认后才迁出 `portal/storage.js`、`portal/reading.js`、`portal/snapshot.js`；入口由 5,118 行降至 4,401 行。
+- reading 持有唯一 sessOf/归档/新提问/SSE/追问/参与人实现；snapshot 持有原 epoch/token 快照与恢复；storage 持有三个命盘缓存键。31 个迁移函数以 `4cf6da8` 为基线，函数级归一化对照只回退声明过的 hook/适配器替换，全部等价。
+- reading 增加原代码发现的两项依赖注入：`requireLogin/profileAuth`，连同 `saveStageSnap/onReadingPersisted` 白名单，不直接调用账号/个人中心实现。`onReadingPersisted` 仍受原 `!noRefresh && S.feature === "profile"` 限制；失败与显式 `completed:false` 都不保存。
+- snapshot 由功能 `restoreSnapshot` 适配紫微，不在通用模块引用 `zwS/zwRender`。本阶段原渲染留在入口，适配仍调用这两个唯一实现；P4 再随功能模块迁出。
+- `Portal.storage.chartKey("ziwei")` 成为紫微旧 `ZW_STORE` 的唯一来源；未登录启动复用 `Portal.snapshot.clearAll`，不再复制任一前缀/键表扫描。`storageVersion:2` 与 `zs-snap-*` 格式不变。
+- 新增 `test_portal_p2_boundaries.py` 4 项、`test_portal_p2.js` 12 项：EOF 失败→同轮重试、显式失败、完成后 hook、个人中心原门闩、参与人快照、三键兼容、双人舞台快照、过期清理、三模块缺件 fail-closed。P2 JS 已纳入 `run_matrix.js`。
+- 先修测试自身对原实现的错误假设：渐进依赖图不得提前要求 P3 forms；恢复测试不得误删待恢复快照；adapter 白名单仅允许具名 `restoreSnapshot/questionSelector`，不能反向读功能 renderer。断言强度不减。
+- 完整矩阵：API **126**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、P2 契约 12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161；`node tests/js/run_matrix.js` 全部通过。日志：`tests/matrix-final-p2.log`。
+- `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js`：**123 PASS / 0 FAIL**，120 个结构/计算样式指纹与基线一致，未刷新 `tests/frontend-baseline.json`。日志：`tests/visual-verify-p2.log`。纯前端模块与入口 bump v151；stage/board 保持 v150，CSS 未改。真实 AI 全 mock；未部署。

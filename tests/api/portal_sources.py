@@ -56,7 +56,7 @@ MODULE_DEPENDENCIES = {
     "stage.js": ("base.js",),
     "board.js": ("base.js",),
     "forms.js": ("base.js", "storage.js"),
-    "reading.js": ("stage.js", "board.js", "forms.js"),
+    "reading.js": ("stage.js", "board.js"),
     "snapshot.js": ("reading.js",),
     "account.js": ("snapshot.js",),
 }

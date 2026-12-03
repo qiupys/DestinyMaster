@@ -158,8 +158,14 @@ class TestPortalBundleUniqueness(unittest.TestCase):
         for segment in BUNDLE.segments:
             if segment.path not in lower:
                 continue
+            text = segment.text
+            if segment.path in ("web/portal/reading.js", "web/portal/snapshot.js"):
+                # 仅允许设计明确登记的功能适配点，不能把任意上层函数塞进白名单。
+                text = re.sub(r"if \(Portal\.features\[[^\]\n]+\] &&", "", text)
+                text = re.sub(r"Portal\.features\[[^\]\n]+\]\."
+                              r"(?:restoreSnapshot|questionSelector)", "", text)
             for needle in forbidden:
-                self.assertNotIn(needle, segment.text,
+                self.assertNotIn(needle, text,
                                  f"{segment.path} 反向依赖上层 {needle}")
 
 
