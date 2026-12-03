@@ -151,6 +151,30 @@ P4 以 `90e0c81` 为总回退点，按 A/B/C 三个独立可回退提交，不�
 
 共同约束：只做等价搬迁与已声明适配器；DOM id、class、rk、Board 归口、route、登录打字位置、样式与脚本顺序契约不改。`Portal.features` 是唯一页面 registry，lhApplyMode/zwS/zwRender 不许复制到 router。每阶段跑新增契约、完整 API/45/169/4/8/54/161，以及 120 个视觉指纹；失败未修复不 commit/push。
 
+### 6.1 P4B 详细测试方案（v153 基线，先于接口设计与实现）
+
+回退提交为 `9b41d1e`。新增 `test_portal_p4b_boundaries.py` 与 `test_portal_p4b.js`，只测模块边界、首屏注册和跨越 IIFE 后容易丢失的闭包；不重写既有 12 功能业务矩阵。先在当前未迁移基线上运行，预期缺四个模块/描述符、迟到投影与闭包断言失败，再写接口设计。
+
+| 编号 | 可执行断言 | 拦截的具体回归 |
+|---|---|---|
+| P4B-S1 | `renderBazi/bzAnalysisHTML`、`renderMeihua`、`renderTarot`、`renderAstrology/signSym` 在各自模块恰好一份，descriptor 恰好一次，入口不再实现或 fallback 四者 | 复制 renderer、散置全局 helper、渐进路由仍绕过新页面 |
+| P4B-S2 | 梅花 `guaCard/mhBoardView` 与塔罗 `showCards/trBoardView` 随页面迁出并在脚本加载时唯一注册；全部 12 个 Board projector 在首次 navigate 前可用 | 原本进入页面才注册的投影丢失、归档退回空摘要、首屏时序变化 |
+| P4B-S3 | 余留 Huangli/Ziwei/profile/三合婚不提前拆；HOME/admin/六爻/奇门契约不变，四模块缺一都使首页不启动且 pageerror 可见 | 跨阶段混迁、缺文件仍空屏或静默降级 |
+| P4B-D1 | 首屏不进任何功能页即有四 renderer 和 12 projector；用原形状最小 Board fixture 投影四功能，含关键字且无 `button/input` | 迟注册和投影交互污染 |
+| P4B-D2 | 梅花切手动起卦，点击一次初爻后预览由乾下变为巽下，卦名随原逻辑更新 | `GUA_*`、String 拼 bits、事件委托与闭包状态丢失 |
+| P4B-D3 | 梅花以实时真实 calc（固定数字/问题）生成确定性卦面，Board 与 DOM 同轮；投影不依赖旧 DOM | 起卦时点、锁盘参数、archiveRound 迁移遗漏 |
+| P4B-D4 | 塔罗保留原三牌/十牌控件与牌义加载，真实 calc 后牌面/rk/deck 匹配，Board 投影保持原牌义只读视图数据来源 | `S.tarotCards`、showCards、牌阵切换或锁牌闭包丢失 |
+| P4B-D5 | 占星真实表单/出生地/缓存流程与真实 calc 正常，渲染原 `.as-*` 及行星输出；复用 Board，不重算/改写资料 | SIGN_SYM、cacheKey、自动回填、asParams 与请求门丢失 |
+| P4B-D6 | 八字真实 calc 后分析→大运/流年/流月→提问顺序不变，选项能联动 Board 年内干支 | bzAnalysisHTML、baziQS、运限事件委托或 scope 丢失 |
+| P4B-D7 | 页面错误与四模块 fail-closed 可观察；以上测试 AI/RAG 只 mock，calc 走真实引擎；之后原全矩阵和视觉 verify 全过 | 用静态字符串或新单测替代真实行为验证 |
+| P4B-P1 | P1-2 首屏顶层 projector 集合从 `liuyao,qimen` 扩为 `liuyao,meihua,qimen,tarot`；P1-5 改为重绘后仍只注册一次、projector 函数身份不变，并显式调用 `register` 验证直接替换/还原仍生效 | 顶层注册遗漏、重绘重复注册、借拆分丢失 registry 原直接赋值语义 |
+
+测试停止条件：不通过修改 `Reading.rk`、Board 字段、shared S、旧 7 场景契约或视觉基线求绿；若闭包不能等价迁移，P4B 保持在 `9b41d1e` 可回退。文件函数对照只接受 namespace 别名与注册时机这两类已声明差异，不借拆分顺带改变业务或补私有状态。
+
+RED 记录：静态 `Ran 3 / FAILED (failures=5)`（四 renderer 未迁、两组 Board 闭包未迁；未迁页面边界用例通过），日志 `tests/p4b-static-red.log`。首次浏览器夹具误用不存在的 `session.findBoard`、对 hidden 日期调用 fill、并误把专属 `pf-board-digest` 当通用摘要；修正为公开 `session.getBoard(...getBoard...)` 的真实 API/轮次键、显式 DOM value 赋值与专属结构指纹后，才有有效失败基线。以上均只改测试不碰产品。最终 RED 为浏览器 11 PASS / 7 FAIL，只缺四路由、两组首屏投影与四个缺件拦截；日志 `tests/p4b-browser-red.log`。
+
+GREEN 记录：P4B 静态/装载护栏 33/33；浏览器 18/18，日志 `tests/p4b-browser-green.log`。完整矩阵 API 136（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 7、P2 12、P3 12、P4A 14、P4B 18、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161，全过，日志 `tests/p4b-matrix.log`。P1 失败曾暴露两项阶段断言写死：顶层注册集合与重绘重注册次数；按已声明设计更新为四顶层注册、重绘零重复注册且显式验证替换语义，非放宽。视觉 verify 123 PASS / 0 FAIL，120 个结构/计算样式指纹全部一致，PNG 漂移 59 仅作既有环境提示，未刷新基线，日志 `tests/visual-verify-p4b.log`。真实 AI/RAG 全 mock，未部署。
+
 ## 7. P0 实施顺序与当前基线
 
 1. 先跑完整矩阵，记录当前阶段计数与耗时。

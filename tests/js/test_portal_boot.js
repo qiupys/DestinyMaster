@@ -73,8 +73,8 @@ function waitHttp(url, timeoutMs) {
     });
     check(identity.core && identity.gate, "P1-1 core/state/gate 为模块共享单例", JSON.stringify(identity));
     check(!!identity.expected &&
-      identity.earlyRegistrations === "liuyao,qimen",
-      "P1-2 P1 保持既有装载时序：两种顶层闭包先注册", JSON.stringify(identity));
+      identity.earlyRegistrations === "liuyao,meihua,qimen,tarot",
+      "P1-2 P4B 顶层闭包先注册：六爻/奇门/梅花/塔罗", JSON.stringify(identity));
 
     var stageIdentity = await page.evaluate(async function () {
       var original = Portal.stage.el();
@@ -129,11 +129,20 @@ function waitHttp(url, timeoutMs) {
       await new Promise(function (resolve) { setTimeout(resolve, 200); });
       location.hash = "#/meihua";
       await new Promise(function (resolve) { setTimeout(resolve, 250); });
-      return { before: before, after: (window.__p1RegisterCalls || {}).meihua || 0,
-        usable: typeof Portal.board.views.meihua === "function" && !!first };
+      var after = (window.__p1RegisterCalls || {}).meihua || 0;
+      var stable = Portal.board.views.meihua === first;
+      // P4B 顶层注册后，重绘不再重复登记；直接赋值替换语义由 register 本身保留。
+      var replacement = function () { return "<probe>"; };
+      Portal.board.register("meihua", replacement);
+      var replaced = Portal.board.views.meihua === replacement;
+      Portal.board.register("meihua", first);
+      return { before: before, after: after, usable: typeof first === "function" && !!first,
+        stable: stable, replaced: replaced, restored: Portal.board.views.meihua === first };
     });
-    check(repeatedRegistration.before === 1 && repeatedRegistration.after === 2 && repeatedRegistration.usable,
-      "P1-5 舞台重建替换同功能 projector，兼容原直接赋值语义", JSON.stringify(repeatedRegistration));
+    check(repeatedRegistration.before === 1 && repeatedRegistration.after === 1 &&
+      repeatedRegistration.usable && repeatedRegistration.stable &&
+      repeatedRegistration.replaced && repeatedRegistration.restored,
+      "P1-5 顶层 projector 不随重绘重复注册且保留直接替换语义", JSON.stringify(repeatedRegistration));
     check(errors.length === 0, "P1-6 正常启动无 JS 异常", errors.slice(0, 2).join(" | "));
     await page.close();
 

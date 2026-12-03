@@ -11,6 +11,14 @@
 
 ---
 
+## v154 (2026-12-03)
+- [refactor][P4B] 新增 `portal/features/bazi.js`、`portal/features/meihua.js`、`portal/features/tarot.js`、`portal/features/astrology.js`，八字/梅花/塔罗/占星 renderer 与 bzAnalysisHTML、SIGN_SYM/signSym 等原闭包整体迁入，入口 3,011→2,034 行。四页面经 `Portal.features.<name> = {render}` 注册；入口 fallback 只余黄历与三组合婚。
+- [refactor] 梅花 `guaCard/mhBoardView`、塔罗 `xcard/noteItem/showCards/trBoardView` 从 render 内迟注册移到模块顶层，在首次导航前完成唯一 projector 登记；八字/占星继续用 board.js 专属只读投影。出生档案、真实 calc、Board/rk、SSE、快照、DOM 与样式均未改。
+- [test] 测试先行：固化 P4B 静态 3 项与浏览器 18 项 RED，确认注册名夹具错误后修正为真实后端约束；设计确认后机械迁移。P1-2 精确扩展为四个顶层注册，P1-5 改为重绘不重复注册且显式验证直接替换/还原。
+- [test] 完整矩阵：API 136（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1/7、P2/12、P3/12、P4A/14、P4B/18、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161，全部通过。日志：`tests/p4b-matrix.log`。真实 AI/RAG 全 mock，未部署。
+- [test] 视觉 verify 123 PASS / 0 FAIL，120 个结构/计算样式指纹全部一致；PNG 哈希漂移 59 为既有环境提示，未刷新基线。日志：`tests/visual-verify-p4b.log`。
+- [docs] 本阶段独立 commit/push，保留 P4A `9b41d1e` 回退点。拆分设计/测试方案、SOFTWARE_ENGINEERING、IMPLEMENTATION 同步四页面边界与注册时机；四个新模块和入口 bump v154，其余模块与 CSS 不变。
+
 ## v153 (2026-12-03)
 - [refactor][P4A] 新增 `portal/home.js`、`portal/admin.js`、`portal/features/liuyao.js`、`portal/features/qimen.js`，首页/管理员/六爻/奇门连同原事件与 Board 投影迁为功能描述符；入口 3,551→3,011 行。base 收编七组无状态 UI 片段，forms 收编共享 `baziQS`，入口只保留余留页面的单例别名。
 - [refactor] 渐进路由优先调用已注册 renderer，余留功能保持临时旧映射；六爻/奇门在首屏前注册唯一 projector，奇门备注维持全局单例。管理员口令仍只在内存与请求头，不落浏览器存储；不改 DOM、Reading/Board、SSE、快照或样式协议。

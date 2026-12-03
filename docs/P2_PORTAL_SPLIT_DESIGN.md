@@ -278,6 +278,16 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 - A 清单：P4A 静态与浏览器的 RED→GREEN，P1/P2/P3 契约不删，原 161 链路及 120 视觉一致后独立 commit/push。
 - 实测记录：入口由 3,551 行降到 3,011 行；共享 UI 与 `baziQS` 实现各一份，home/admin/liuyao/qimen 均按上述边界迁出，未提前触碰 P4B 的梅花/塔罗闭包或 P4C 的适配器。新增静态 3 项、页面 14 项，统一矩阵 API 133、对象/契约/请求隔离/高频/161 链路全过；120 个结构/样式指纹保持原基线。独立提交前只做记录与语法检查，真实 AI/RAG 全 mock，未部署。
 
+### P4B 实施设计（RED 基线确认后）
+
+- RED 基线：静态 5 项失败（四个模块缺失、投影未前移），浏览器 7 项失败（四路由缺失、梅花/塔罗首屏仍用兜底摘要、四个缺件未 fail-closed）。夹具中注册名已改为 `/^[A-Za-z0-9_]{2,24}$/`，P4B-10 以真实注册+自动排盘通过，排除测试自身错误。日志：`tests/p4b-static-red.log`、`tests/p4b-browser-red.log`。
+- 迁移边界：`bazi.js` 收 `bzAnalysisHTML` 与 `renderBazi`；`meihua.js` 收 `renderMeihua`、`guaCard`、`mhBoardView`；`tarot.js` 收 `renderTarot`、`xcard`、`noteItem`、`showCards`、`trBoardView`；`astrology.js` 收 `SIGN_SYM`、`signSym`、`renderAstrology`。入口只保留别名与渐进路由，不再定义这四个 renderer。
+- 投影时机：梅花/塔罗的 projector 从 render 内部移到模块顶层，在页面首次渲染前登记；保留 `Portal.board.register` 的替换语义，不改归档只读投影内容。八字/占星继续由 `board.js` 的专属投影登记，不在功能模块重复注册。
+- 依赖方向：四个模块只绑定 `Portal.core/state/gate/ui/board/stage/storage/reading/snapshot/forms/account/api` 的公开别名；不复制 S、RequestGate、SSE、Board registry 或表单实现。缺任一基础命名空间立即抛错；重复注册立即抛错。
+- 路由边界：`portal.js` 启动检查必须发现四个新描述符；渐进 fallback 仅余黄历与三组合婚。P4C 再处理黄历/紫微/profile 的受限适配与旧映射收口，本批不提前修改。
+- 不变量：出生档案联动、八字大运/流年/流月、梅花手动卦名、塔罗牌阵/牌签、占星缓存/经纬度、rk、DOM 与样式全部沿用原函数文本；只改所在文件、公开别名来源和 projector 注册时机。
+- 实测记录：入口由 3,011 行降到 2,034 行；B 四模块按上述边界迁出，梅/塔罗 projector 在首屏前完成唯一注册。新增静态 3 项、页面 18 项；P1 两项旧断言按设计精确更新。统一矩阵 API 136、对象/契约/变异/隔离/高频/161 链路全过；120 个结构/样式指纹保持原基线。独立提交前仅记录与语法检查，真实 AI/RAG 全 mock，未部署。
+
 ### P5 收口
 
 - `portal.js` 只剩 L652–674 路由、L865–912 页面分发、L5341–5385 启动事件和入口编排。
