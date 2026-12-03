@@ -13,6 +13,8 @@ import re
 import unittest
 from pathlib import Path
 
+import portal_sources
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -32,19 +34,21 @@ class TestNoSilentExcept(unittest.TestCase):
 
     def test_no_empty_catch_in_frontend(self):
         """前端禁止空的 `.catch(function(){})` 与 `catch(e){}`。"""
-        js = (ROOT / "web" / "portal.js").read_text(encoding="utf-8")
         offenders = []
         # .catch(function () {}) —— 去掉注释行避免误报
-        for i, line in enumerate(js.splitlines(), 1):
-            code = line.split("//")[0]  # 粗粒度去注释；足够拦住空 catch 字面量
-            if re.search(r"\.catch\s*\(\s*function\s*\(\s*\)\s*\{\s*\}\s*\)", code):
-                offenders.append(f"portal.js:{i} 空 .catch")
-            if re.search(r"catch\s*\(\s*\w+\s*\)\s*\{\s*\}", code):
-                offenders.append(f"portal.js:{i} 空 catch(e)")
+        # 拆包后也必须扫描全部模块，失败信息带相对文件名与行号。
+        for segment in portal_sources.bundle(ROOT).segments:
+            for i, line in enumerate(segment.lines(), 1):
+                code = line.split("//")[0]  # 粗粒度去注释；足够拦住空 catch 字面量
+                if re.search(r"\.catch\s*\(\s*function\s*\(\s*\)\s*\{\s*\}\s*\)", code):
+                    offenders.append(f"{segment.path}:{i} 空 .catch")
+                if re.search(r"catch\s*\(\s*\w+\s*\)\s*\{\s*\}", code):
+                    offenders.append(f"{segment.path}:{i} 空 catch(e)")
         self.assertEqual(offenders, [], f"发现静默吞异常空 catch：{offenders}")
 
     def test_warn_helper_and_applog_exist(self):
         """降级留痕的基础设施必须在位。"""
-        js = (ROOT / "web" / "portal.js").read_text(encoding="utf-8")
-        self.assertIn("function warn(", js, "前端缺少 warn 留痕工具")
+        bundle = portal_sources.bundle(ROOT)
+        self.assertIn("function warn(", bundle.text,
+                      "前端缺少 warn 留痕工具：" + bundle.where("function warn("))
         self.assertTrue((ROOT / "server" / "applog.py").exists(), "后端缺少 applog 日志模块")

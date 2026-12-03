@@ -92,11 +92,13 @@ calc（确定性计算，出盘面/牌面/卦面）
 12. **请求代次与账号隔离（v146）**：`web/request-gate.js` 是唯一门闩，`begin(scope, owner)` 与 `isCurrent(ticket)` 决定响应能否落地。账号身份只按 id；A→B 与退出登录一样清会话，同账号改名不清。所有 calc/profile/SSE 回调、黄历日期/月历、紫微 chart/horo、快照延时恢复都必须先过门闩；失败回调也不能覆盖新请求。黄历先按旧 feature 归档再切 tab；rk/标题/Board 数据用同一日期快照。门闩不允许进入 dedupe key。
 13. **运行资产、AI 输出与存储热路径（v147）**：`asset_check.assert_runtime_assets` 是启动自检唯一入口；`SafeMarkdown.render` 是 AI Markdown 唯一显示入口，不允许直接 `marked.parse → innerHTML`。`db_schema.ensure` 仅由 `profile.db()` 新连接调用，禁止在每次 history/memory 读写重复 DDL。删号连 `personal_memory` 一起清理。模型适配层与 Node 的超时/取消必须清理子进程与管道；单元测试声称 mock AI 时，必须 patch 被调用的那一层，禁止误启真实 `codebuddy`。
 14. **Session 快照 Board 单仓位（v148）**：`storageVersion:2` 下 `boards` 只存 canonical Board 正文，`boardAliases` 存 rk→canonical key，Reading 只存 `boardKey`，`latestBoardKey` 指向同一仓库。禁止重新内嵌 Reading.board/latestBoard 或按别名复制盘面。孤儿 Board 序列化时必须补入仓库；`Reading.toJSON()` 无参数仍自包含以兼容独立调用；fromJSON 必须同时读旧内嵌格式和新引用格式。运行时 Board 冻结/共享、rk/data-rk、pageEpoch/profileToken 边界不变。
+15. **portal 拆分测试基线（v149）**：所有源码护栏必须经 `tests/api/portal_sources.py` 按固定顺序读取 portal bundle，禁止继续只读 `web/portal.js` 而漏检新模块。`tests/api/test_portal_bundle.py` 锁定脚本集合/顺序/版本、同步加载、生命周期函数唯一、12 个 Board projector 恰好一次及依赖方向；`tests/js/capture_portal_baseline.js` 以录制/重放 calc fixture 采集 12 功能 × 2 视口 × 5 状态的结构/样式指纹，截图与 fixture 留本地忽略目录，清单 `tests/frontend-baseline.json` 入库。截图 PNG 哈希只作提示，拆分回归以结构指纹为准。完整视觉比对是独立命令，矩阵内只跑清单 schema。
+16. **portal 三层单例（v150/P1）**：`portal/base.js` 唯一拥有 `S` / requestGate 与 DOM 小工具，`stage.js` 唯一拥有舞台与 OUT_CACHE，`board.js` 唯一拥有纯 Board registry / projector / putBoard；入口只可放单例别名，不得另建第二份。OUT_CACHE 对快照只暴露 `outputSnapshot` / `restoreOutput`，不得直接编制字典。拆包只扫描已迁移模块、校验页面引用、登记顺序和 `MODULE_DEPENDENCIES`，不为未来阶段造假模块。梅花/塔罗 projector 在 P1 仍保留原有嵌套闭包与迟注册时机；P4 连同视图闭包整体迁出后才提前注册。
 ## 4. 开发与验证流程
 
 0. **首选一条命令跑全矩阵**：`node tests/js/run_matrix.js`（API 链路矩阵+护栏 → Markdown 消毒浏览器 → 请求代次单测 → 对象定点单测 → 对象契约矩阵 → 变异探针 → 请求与账号隔离浏览器回归 → 浏览器高频场景 → 浏览器链路矩阵；已有服务可设 `BASE_URL`）。任何改动都先让它全绿，再考虑手工 E2E。`test_runtime_assets.py` 会真实执行 Node 目标运限；不得用 mock 替代这份真实计算验证。
 1. 本地改代码 → 语法检查（`node --check`、`python -m py_compile`）。
-2. 跑 API 回归（必做，mock AI/引擎，秒级）：`PYTHONPATH=server:. .venv-dev/bin/python -m unittest discover -s tests/api -p 'test_*.py'`。改 prompt/路由/历史/去重时优先补这里的断言。
+2. 跑 API 回归（必做，mock AI/引擎，秒级）：`PYTHONPATH=server:. .venv-dev/bin/python -m unittest discover -s tests/api -p 'test_*.py'`。改 prompt/路由/历史/去重时优先补这里的断言。portal 拆包的每个阶段还需跑 `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js`，比对双视口结构/样式指纹；改视觉基线须在测试方案中说明，禁止静默刷新。
 3. 跑单元测试：`tests/unit_*.py`（六爻/奇门/合婚/历史等）。本地起 uvicorn（空闲端口）。
 4. 前端样式改动额外跑 `tests/api/test_frontend_tokens.py`（token 护栏）与 `tests/e2e_v101.js` 的设计断言；必要时用 Playwright 采集各功能页 computed style 与截图逐页比对（字号/间距/控件高）。
 5. 跑 E2E：`tests/e2e_v101.js`（设计系统/流程）、`e2e_v97.js`（主流程）、`e2e_v94.js`（基础），符号说明见测试文件。断言版本号 `>=` 当前版本。

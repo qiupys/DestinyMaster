@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import portal_sources
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server"))
 
@@ -148,13 +150,16 @@ class TestAdminLogPrivacy(unittest.IsolatedAsyncioTestCase):
 
 class TestFrontendMarkdownUsage(unittest.TestCase):
     def test_portal_has_single_sanitized_markdown_entry(self):
-        portal = (ROOT / "web" / "portal.js").read_text(encoding="utf-8")
+        bundle = portal_sources.bundle(ROOT)
+        portal = bundle.text
         markdown = ROOT / "web" / "markdown.js"
         index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
         self.assertTrue(markdown.is_file(), "缺少统一的 Markdown 消毒模块")
-        self.assertNotIn("marked.parse", portal, "portal.js 仍有绕过消毒的直接 Markdown 解析")
+        self.assertNotIn("marked.parse", portal,
+                         "portal bundle 仍有绕过消毒的直接 Markdown 解析：" + bundle.where("marked.parse"))
         self.assertGreaterEqual(portal.count("SafeMarkdown.render"), 4,
-                                "流式、完成、历史与追问四处必须统一走 SafeMarkdown")
+                                "流式、完成、历史与追问四处必须统一走 SafeMarkdown：" +
+                                bundle.where("SafeMarkdown.render"))
         self.assertLess(index.index("/markdown.js"), index.index("/portal.js"),
                         "markdown.js 必须在 portal.js 之前加载")
         self.assertIn("/vendor/marked.min.js", index)

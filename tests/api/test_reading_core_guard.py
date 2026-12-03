@@ -12,8 +12,11 @@ import re
 import unittest
 from pathlib import Path
 
+import portal_sources
+
 ROOT = Path(__file__).resolve().parents[2]
-JS = (ROOT / "web" / "portal.js").read_text(encoding="utf-8")
+BUNDLE = portal_sources.bundle(ROOT)
+JS = BUNDLE.text
 CORE = (ROOT / "web" / "reading-core.js").read_text(encoding="utf-8")
 HTML = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
 
@@ -107,8 +110,11 @@ class TestReadingCoreGuard(unittest.TestCase):
                     "huangli", "huangli_pair", "bazi_marriage", "ziwei_marriage",
                     "astrology_marriage")
         for feature in features:
-            self.assertIn("BOARD_VIEWS." + feature + " =", JS,
-                          f"{feature} 未注册专属 Board 投影")
+            registrations = JS.count("BOARD_VIEWS." + feature + " =") + JS.count(
+                'Portal.board.register("' + feature + '",')
+            self.assertEqual(registrations, 1,
+                             f"{feature} 必须且只能注册一次专属 Board 投影：" +
+                             BUNDLE.where(feature))
         start = JS.index("function generalBoardView(")
         end = JS.index("function boardView(featureName, board)")
         projections = JS[start:end]

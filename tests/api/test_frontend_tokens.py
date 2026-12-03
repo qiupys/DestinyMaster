@@ -8,10 +8,13 @@ import re
 import unittest
 from pathlib import Path
 
+import portal_sources
+
 ROOT = Path(__file__).resolve().parents[2]
 CSS = (ROOT / "web" / "portal.css").read_text(encoding="utf-8")
 HTML = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-JS = (ROOT / "web" / "portal.js").read_text(encoding="utf-8")
+BUNDLE = portal_sources.bundle(ROOT)
+JS = BUNDLE.text
 
 
 def _block(selector: str, index: int = 0) -> str:

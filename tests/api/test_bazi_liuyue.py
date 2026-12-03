@@ -10,12 +10,15 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
+import portal_sources
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "server"))
 
 import bazi
 from features import calculations
 
-JS = (Path(__file__).resolve().parents[2] / "web" / "portal.js").read_text(encoding="utf-8")
+JS = portal_sources.bundle(ROOT).text
 
 
 class TestBaziLiuyue(unittest.TestCase):

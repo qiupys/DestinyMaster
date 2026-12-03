@@ -11,13 +11,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import portal_sources
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT))
 
 import prompt as zw_prompt  # noqa: E402
 
-JS = (ROOT / "web" / "portal.js").read_text(encoding="utf-8")
+JS = portal_sources.bundle(ROOT).text
 
 
 class TestZiweiSubjectPalace(unittest.TestCase):

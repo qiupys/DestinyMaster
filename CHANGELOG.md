@@ -11,6 +11,19 @@
 
 ---
 
+## v150 (2026-12-03)
+- [refactor][P1] portal.js 首批等价拆包：新增 `web/portal/base.js`（唯一 S / RequestGate 单例 / DOM 工具）、`stage.js`（舞台、重绘保护、OUT_CACHE 唯一所有者）与 `board.js`（Board registry、纯 Board 投影、putBoard）。入口只保留指向单例的别名；快照原格式、Reading/rk、SSE 状态机、功能页面与 CSS 不变。快照改为通过 `outputSnapshot` / `restoreOutput` 读写输出节点，不再直接持有 OUT_CACHE 字典。
+- [test] bundle 读取器适配真实渐进阶段：只扫描已迁移模块，不强制未来空壳；缺 HTML 引用、目录未登记 JS、依赖未先加载均 fail-closed。新增 `test_portal_boot.js` 7 项启动级检查，直接核对单例身份、首屏实际注册调用、舞台节点保活、重复 render 与缺模块失败。代码级剔除注释空白对照 22 个迁移函数全等价。
+- [test] 实测修正注册时序：六爻/奇门原本顶层先注册；梅花/塔罗函数嵌在 render 内，P1 保持迟注册，P4 再连同视图闭包迁移。register 保留原直接赋值的替换语义，支持同一功能每次 render 新闭包。未放宽任一功能 Board 投影断言。
+- [test] 最终矩阵：API 122（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、对象 45、契约 169、变异 4、请求隔离 8、高频浏览器 54、12 功能链路 161 全通过；双视口视觉 verify 123 PASS / 0 FAIL，未刷新基线。真实 AI 全 mock，未部署、未 push。
+- [docs] 拆分设计新增 P1 实测记录，SOFTWARE_ENGINEERING / IMPLEMENTATION 同步三层单例边界。`portal.js` 与新增 base/stage/board 静态资源版本 bump v150；CSS 未改，不 bump。
+
+## v149 (2026-12-02)
+- [test][P0] 建立 portal.js 拆分前端测试方案与 P0 基线：源码护栏统一经 `tests/api/portal_sources.py` 按固定顺序读取 portal bundle，拆包未开始时仍只读 `web/portal.js`；`test_reading_core_guard`、`test_frontend_tokens`、`test_bazi_liuyue`、`test_ziwei_palace_focus`、`test_no_silent_except`、`test_runtime_assets` 六处全部切换，断言集合不减。
+- [test] 新增 `test_portal_bundle.py`（10 项）：页面脚本集合/顺序/版本、同步 classic script、依赖顺序、缺模块 fail-closed、生命周期与功能渲染函数唯一、12 个 Board projector 恰好一次、禁止第二份 FEATURES 注册表、下层不反向依赖上层。API 由 109 增至 119（12 项既有安全跳过不变）。
+- [test] 新增 `capture_portal_baseline.js`：mock AI/horoscope、录制一次真实 calc 后重放，采集 12 功能 × 桌面 1280×900 / 移动 390×844 × empty/board/answered/archived/followup 共 120 张截图；结构/计算样式指纹写入入库清单 `tests/frontend-baseline.json`，截图与 fixture 留本地忽略目录。新增 `test_portal_visual_manifest.js`（9 项）纳入全矩阵；完整视觉比对保留独立命令。
+- [docs] 新增 `docs/P2_PORTAL_SPLIT_TEST_PLAN.md`，更新 `docs/P2_PORTAL_SPLIT_DESIGN.md` 的 P0 状态、SOFTWARE_ENGINEERING 与 IMPLEMENTATION 的测试基线约定。最终完整矩阵全绿：API 119、Markdown 9、门闩 14、视觉清单 9、对象 45、契约 169、变异 4、请求隔离 8、浏览器高频 54、浏览器链路 161；视觉 verify 123 PASS / 0 FAIL，PNG 哈希漂移按设计仅提示。产品代码未改，不 bump 静态资源版本；真实 AI 仍 mock，未部署、未 push。
+
 ## v148 (2026-12-02)
 - [refactor][P2] 按真实测量治理快照体积：八字 8 轮快照原来 517KB，Core 占 89.8%，主要重复来自 Reading.board/latestBoard 与别名 boards，而非 HTML。`ReadingSession.toJSON` 升级 `storageVersion:2`：canonical Board 正文只保存一份，`boardAliases` 只存 rk→canonical key，Reading 只留 `boardKey`，latestBoard 改 `latestBoardKey`；WeakMap 按运行时对象身份避免重复深拷贝。
 - [fix] 快照去重边界：未登记 boards 的孤儿 Reading.board 保存时强制收进仓库；rk 与 board.roundKey 不同的绑定别名不回退猜 rk；恢复新快照时 Reading/latestBoard 与仓库共享同一冻结 Board。旧内嵌 board/latestBoard 快照仍可读；无参数 Reading.toJSON 仍返回自包含 Board，不改变公共接口与 Reading.rk/data-rk。

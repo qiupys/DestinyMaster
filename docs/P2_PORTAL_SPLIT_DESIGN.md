@@ -1,6 +1,6 @@
 # portal.js 拆分设计
 
-日期：2026-12-02。基线：提交 `026314a`（v148）。本文只定义边界与实施顺序，不包含代码改动。
+日期：2026-12-02。基线：提交 `026314a`（v148）。本文定义边界与实施顺序；P0/P1 的落地与实测修正见各阶段记录，P2 起仍是待实施设计。
 
 ## 1. 现状证据
 
@@ -96,7 +96,7 @@ L32–352 的通用与命盘/合婚/黄历投影可先机械迁移，但**并非
 
 处理：BOARD_VIEWS registry 与 `boardView` dispatcher 永远只有一个，位于 `board.js`。纯投影先迁；上述四者在功能模块迁移时连同必要闭包一起迁，并通过 `Portal.board.register(feature, projector)` 注册。不得在 board.js 反向 import 功能视图，也不要求在首批改造这些闭包的数据来源。
 
-注册在该功能脚本加载时完成，早于入口首次渲染；归档不得因延后注册退回旧 DOM HTML。视图局部 projector 仍只能读冻结 Board 与其必要的只读视图数据，不得包含 AI 按钮与生效的交互事件。
+P1 实测边界（必须尊重现有闭包）：六爻/奇门原本就在顶层、入口渲染前注册；梅花/塔罗的 projector 与 `guaCard`/`showCards` 一起嵌在各自 `render()` 内，只有进入页面后才存在。**P1 只改为向 `Portal.board.register` 登记，保持这段既有迟注册时机，不违反边界提前迁函数**；P4 把 projector 连同依赖的视图闭包一同迁入功能文件后，才实现在该功能脚本加载时完成注册，早于入口首次渲染。归档不得因延后注册退回旧 DOM HTML。视图局部 projector 仍只能读冻结 Board 与其必要的只读视图数据，不得包含 AI 按钮与生效的交互事件。`register` 保留原直接赋值的替换语义：每次 render 新建的闭包身份不同，静态护栏保证每功能只声明一次，不得把合法的重复 render 当冲突拒绝。
 
 ### 4.2 黄历路由依赖 `hlApplyMode`
 
@@ -192,6 +192,8 @@ portal/profile.js → portal/admin.js → portal.js
 3. 新增测试侧 `portal_sources.py`：按固定模块清单读取全部 portal 源码，供现有源码护栏使用。先让 `test_reading_core_guard.py`、`test_frontend_tokens.py`、`test_bazi_liuyue.py`、`test_ziwei_palace_focus.py`、`test_no_silent_except.py`、`test_runtime_assets.py` 全部切到 bundle 读取，并保持断言不放松。
 4. 增加启动契约断言：入口最后、`reading-core`/`request-gate`/`markdown` 在前、每个模块 `?v=` 存在、无重复 `src`。
 
+P0 已实施（2026-12-02）：`tests/api/portal_sources.py` 提供固定 bundle 读取器，六处源码护栏全部切换；`tests/api/test_portal_bundle.py` 锁定装载顺序、版本、唯一定义和 12 个 projector；`tests/js/capture_portal_baseline.js` 以录制/重放 fixture 采集 12 功能 × 2 视口 × 5 状态共 120 张截图，结构/计算样式指纹写入 `tests/frontend-baseline.json`，截图与 fixture 留本地忽略目录。`tests/js/test_portal_visual_manifest.js` 纳入矩阵。详见 `docs/P2_PORTAL_SPLIT_TEST_PLAN.md` 第 6 节。产品代码未改，不 bump 静态资源版本。
+
 ### P1 只抽纯投影与舞台
 
 1. `base.js`：移出 `S`、`pageEpoch`、`esc/$/$$/warn/toast`、功能注册表；不移动业务函数。
@@ -199,6 +201,8 @@ portal/profile.js → portal/admin.js → portal.js
 3. `stage.js`：移出 `stageEl/dropStages/preserveOutputs/clearOutCache`，并给 snapshot 窄输出槽接口。
 
 验收：对象契约快照、归档摘要、重绘保护、紫微切宫位保持完整；`test_frontend_tokens.py` 的八字选项顺序仍可通过 bundle 断言。
+
+P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate / DOM 工具，`stage.js` 持有舞台与 OUT_CACHE，`board.js` 持有纯 Board registry / projector / putBoard。原入口用别名连接三个单例，不复制实现；快照仍留在入口，只通过 `outputSnapshot` / `restoreOutput` 访问缓存。`tests/api/portal_sources.py` 改为读取已迁移模块，拒绝 HTML 缺件、目录未登记脚本和依赖顺序冲突。新增 `test_portal_boot.js` 7 项：单例身份、首屏实际注册调用、舞台保活、重复渲染、缺模块失败。经源码核对，梅花/塔罗迟注册保持到 P4，不在 P1 强行前移。122 项 API（12 项既有安全跳过）、完整浏览器矩阵和 120 个视觉指纹通过。产品 portal 与新增模块均 bump v150，CSS 未改。
 
 ### P2 抽共享解读链路
 
@@ -269,4 +273,4 @@ portal/profile.js → portal/admin.js → portal.js
 
 ## 10. 本批结论
 
-`portal.js` 应拆，但优先级低于已完成的正确性、资产与快照治理。建议下一步先做 P0 + P1（基线、base、board、stage），收益是去掉最大纯渲染块且不触碰读写状态；`streamToUrl`、紫微与个人中心必须在其后、每次只迁一处。
+P0/P1 已建立 bundle 读取、依赖图、启动单例、视觉基线，并抽出 base / stage / board；纯函数迁移保证了归档摘要与重绘保护的实际行为。下一步应只做 P2 的 reading / snapshot / storage，新增具名 hook 断开 SSE→snapshot、历史→profile 的回环；`streamToUrl` 全状态机一次迁移，不与功能文件或紫微视图同批。紫微与个人中心仍放最后。

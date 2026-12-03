@@ -39,6 +39,7 @@
 - **前端对象模型**（v117，`web/reading-core.js`）：后端一行 ↔ 前端一个 `Reading`。`Person`=用户信息快照（本人来自登录档案，双人功能经 `pairFormParams`→`setPartner` 写入对方），`Reading.persons` 冻结解读当时的参与人（中途改档案不影响旧解读追问）；`ReadingSession` 管当前轮/归档/去重/快照，按 `feature+slot` 隔离（紫微命格盘 vs 运势盘不同 slot）。注册表 `FEATURES` 声明每功能 `arity`（1/2）与 `needsBirth`，`currentPersons()` 据此构造快照。DOM 属性只是对象的渲染投影。单测 `node tests/js/test_reading_core.js`，架构护栏 `tests/api/test_reading_core_guard.py`。
 - **RequestGate**（v146，`web/request-gate.js`）：所有异步落地同时校验账号 epoch、scope 最新 ticket 和 owner。同一 scope 新请求淘汰旧请求，账号 id 变化淘汰旧账号全部在途响应；同账号仅改名字仍保留会话。Profile、AI 流、各 calc、黄历日历/历注、紫微 chart/horo 与快照延时恢复均走门闩。门闩不参与盘面身份，Board/rk 与 Board→DOM 单向投影不变。
 - **快照单仓位**（v148）：`ReadingSession.toJSON` 使用 `storageVersion:2`，每个运行时 Board 对象仅序列化一次；Reading 保存 `boardKey`，别名保存到 `boardAliases`，latestBoard 只保存键。WeakMap 防止同一 Board 的深拷贝重复；孤儿 Board 保存时补入仓库。恢复时新格式共享冻结对象，旧格式内嵌正文继续兼容；独立 Reading.toJSON 仍为完整自包含结构。仅改变持久化格式，不改 Board/rk/对话生命周期。
+- **portal 拆分测试基线与 P1 单例**（v149–v150）：`tests/api/portal_sources.py` 按固定清单、实际迁移集合与依赖图读取源码护栏，缺件或未登记模块 fail-closed。v150 新增 `portal/base.js`（唯一 S / gate / DOM 工具）、`stage.js`（舞台与 OUT_CACHE 唯一所有者）、`board.js`（Board 登记、纯投影与 putBoard）。入口只保留单例别名；快照通过 stage 窄接口读写输出槽。梅花/塔罗嵌套闭包的迟注册时机在 P1 保持，P4 再随功能整体迁移。前端 portal 与新增模块版本 bump v150，CSS 不变。
 - **去重 key**：`_dedupe_key` = 问题 + 完整 payload；前端 rk = 问题 + 确定性盘面身份（塔罗 deck、梅花卦象、六爻 when+deck、奇门 method+局、黄历日期+双人、八字出生参数+scope、紫微 chart id、占星生日+时分+出生地）。严格相等才算同轮。
 - **归档**：`archiveRound` 只归档含 `.p-ai` 的轮；双人合婚盘面/提问卡不被归档清空。
 - **追问**：全部走 `/api/history/followup`，带 hid + 问题，prompt 带此前要点保持结论一致；未登录不落盘、无追问条。

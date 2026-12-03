@@ -1,355 +1,28 @@
-/* 命理馆门户逻辑：hash 路由 + 登录 + 四功能（八字/梅花/塔罗/黄历）+ 历史。
-   设计：确定性计算先展示（可核对），再按需请求 AI 流式解读；全程复用后端 /api/。 */
+/* portal 装配入口：P1 起基础状态、Board、舞台来自 portal/ 独立模块。
+ * 本批原样保留表单、解读对象联动、SSE、快照与各功能渲染闭包。 */
 (function () {
   "use strict";
-
-  // v116：统一解读对象模型（web/reading-core.js，纯数据层，可 node 单测）。
-  // 一次 AI 解读 = 一个 Reading 对象；当前轮/归档/追问/去重全由 ReadingSession 管理。
-  // DOM 上的 data-rk / data-hid / data-archQ 只是对象的渲染投影：写给 CSS/E2E 看，
-  // 判断状态一律问对象，不再扫 DOM 文本——杜绝「展示与解读脱节」。
-  var Core = window.ReadingCore;
-  if (!Core) throw new Error("reading-core.js 未加载：请检查 index.html 脚本顺序");
-  if (!window.RequestGate) throw new Error("request-gate.js 未加载：请检查 index.html 脚本顺序");
-  var requestGate = new window.RequestGate();
+  var Portal = window.Portal;
+  if (!Portal || !Portal.core || !Portal.state || !Portal.gate || !Portal.ui ||
+      !Portal.board || !Portal.stage) {
+    throw new Error("portal 基础模块未加载完整：请检查 index.html 脚本顺序");
+  }
+  // 以下仅是指向单例的类型安全别名，不创建第二份状态或实现。
+  var Core = Portal.core, S = Portal.state;
+  var requestGate = Portal.gate;
+  var $ = Portal.ui.$, $$ = Portal.ui.$$, esc = Portal.ui.esc;
+  var warn = Portal.ui.warn, toast = Portal.ui.toast;
+  var putBoard = Portal.board.put, boardView = Portal.board.view;
+  var stageEl = Portal.stage.el;
+  var dropStages = Portal.stage.drop;
+  var preserveOutputs = Portal.stage.preserveStreams;
+  var clearOutCache = Portal.stage.clearOutCache;
   var PROFILE_REQUEST_OWNER = {};
-
-  var S = {
-    feature: "home",
-    profile: null,       // {id, token, name}
-    busy: false,
-    stageCache: {},      // feature -> 持久 DOM 容器；切页只隐藏/显示，不销毁
-    pageEpoch: "",       // 本次打开页面（内存随机值，不持久化）：同一 SPA 切功能页不变，刷新即新
-  };
-  // v127「本次打开页面」会话边界：刷新（含关标签重开）即视为新会话，旧对话不恢复。
-  // epoch 只在内存里，刷新后 JS 重新执行生成新值；快照里的旧 epoch 对不上即丢弃。
-  try { S.pageEpoch = String(Date.now()) + "-" + Math.random().toString(36).slice(2); }
-  catch (e) { S.pageEpoch = String(Math.random()); }
 
   /* 容器 → 解读会话：feature 显式传入优先；紫微运势盘用独立 slot 与命格盘隔离。
      黄历 personal/pair 共用 #hl-result，靠调用方传入的 feature 区分（不靠 DOM）。 */
   var SLOT_CONTAINERS = Core.slotMap();
 
-  /* ===== Board 投影框架（v126）=====
-   * 盘面（牌面/卦象/命盘/黄历）是一等对象 Board，不是 DOM 里的 HTML 字符串。
-   * calc 成功后 putBoard() 把结构化数据 d 存进会话仓库；DOM 只是它的投影。
-   * 归档摘要、快照恢复一律 boardView() 从对象重新渲染——绝不复制旧 DOM，
-   * 这样按钮/事件/失效状态根本不会从旧画面漏进历史卡。
-   * 每个功能在 calc 后调用 putBoard(feature, rk, d, params, when)；
-   * boardView 按 feature 分派到注册过的投影函数（见 BOARD_VIEWS）。
-   */
-  var BOARD_VIEWS = {};
-  function putBoard(featureName, roundKey, boardData, lockParams, castTime) {
-    if (!featureName || !roundKey || !boardData) return null;
-    var board = new Core.Board({
-      feature: featureName,
-      kind: featureName,
-      roundKey: roundKey,
-      data: boardData,
-      params: lockParams || {},
-      castTime: castTime || boardData.when || ""
-    });
-    Core.session(featureName).setBoard(board);
-    return board;
-  }
-  /* 从 Board 对象渲染只读盘面摘要（归档卡用），无按钮/无提问框/无事件。
-     命盘类无专用投影时用通用事实摘要：递归提取 board.data 的标量字段，
-     历史回看读的是冻结的对象数据，不是旧 DOM——保证只读且不失真。 */
-  var BOARD_FACT_LABELS = {
-    pillars: "四柱", wuxing: "五行", shensha: "神煞", sizhu: "四柱",
-    palaces: "宫位", planets: "行星", aspects: "相位", houses: "宫",
-    ben_gua: "本卦", bian_gua: "变卦", hu_gua: "互卦", yaos: "六爻",
-    cards: "牌", deck: "卦签", yi: "宜", ji: "忌", jieqi_info: "节气",
-    a_data: "甲方", b_data: "乙方", cross: "合盘", majorStars: "主星",
-    yuejian: "月建", richen: "日辰", xunkong: "旬空"
-  };
-  function generalBoardView(featureName, board) {
-    var data = board.data || {};
-    var lines = [];
-    Object.keys(data).forEach(function (key) {
-      var value = data[key];
-      if (value == null || typeof value === "object" || value === "") return;
-      var label = BOARD_FACT_LABELS[key] || key;
-      lines.push('<span class="pf-fact"><b>' + esc(label) + '</b>' + esc(String(value)) + '</span>');
-    });
-    // 关键数组/对象字段（四柱、宫位、牌）：只列名字，避免历史卡过长
-    ["pillars", "sizhu", "ben_gua", "bian_gua", "a_data", "b_data"].forEach(function (key) {
-      var obj = data[key];
-      if (!obj || typeof obj !== "object") return;
-      var parts = Object.keys(obj).slice(0, 8).map(function (subKey) {
-        return esc(subKey) + " " + esc(String(obj[subKey] && typeof obj[subKey] === "object" ? (obj[subKey].name || "") : obj[subKey]));
-      });
-      if (parts.length) lines.push('<span class="pf-fact"><b>' + (BOARD_FACT_LABELS[key] || key) + '</b>' + parts.join(" · ") + '</span>');
-    });
-    if (!lines.length) return "";
-    return '<div class="p-result"><div class="p-card pf-board-digest">' + lines.join("") + '</div></div>';
-  }
-  /* ===== 命盘/合婚/黄历的专属投影（v131）=====
-   * 通用 generalBoardView 只列标量，十个核心盘面字段（四柱、十神细节、神煞、
-   * 宫位、行星、相位、跨盘关系等）是对象/数组，会被整段跳过，归档摘要因此残缺。
-   * 这里为每个功能注册纯函数投影：输入只有冻结的 Board.data，输出只读 HTML，
-   * 没有按钮/事件/提问框，与牌面/卦面投影同构。 */
-  function digestFact(label, value) {
-    if (value == null || value === "" || value === false) return "";
-    if (Array.isArray(value) && !value.length) return "";
-    return '<span class="pf-fact"><b>' + esc(label) + '</b>' + esc(String(value)) + '</span>';
-  }
-  function digestCard(title, facts) {
-    var rows = facts.filter(Boolean);
-    if (!rows.length) return "";
-    return '<div class="p-result"><div class="p-card pf-board-digest">' +
-      '<span class="pf-fact pf-digest-h"><b>' + esc(title) + '</b>盘面事实 · 只读</span>' +
-      rows.join("") + '</div></div>';
-  }
-  function digestStars(list, limit) {
-    if (!list || !list.length) return "无主星";
-    var max = limit || 4;
-    return list.slice(0, max).map(function (star) {
-      return (star.name || "") + (star.brightness ? "(" + star.brightness + ")" : "") +
-        (star.mutagen ? "化" + star.mutagen : "");
-    }).join("、") + (list.length > max ? " 等" : "");
-  }
-  function digestPillars(pillars, gods) {
-    var labels = { year: "年", month: "月", day: "日", hour: "时" };
-    return Object.keys(labels).map(function (key) {
-      var tenGod = (gods || {})[key];
-      return labels[key] + " " + ((pillars || {})[key] || "—") + (tenGod ? "(" + tenGod + ")" : "");
-    }).join(" · ");
-  }
-  // 运限区间在不同来源里可能是数组、{start,end} 对象或普通字符串，统一安全格式化。
-  function digestRange(value) {
-    if (value == null) return "";
-    if (Array.isArray(value)) return value.join("~");
-    if (typeof value === "object") {
-      return [value.start, value.end, value.from, value.to, value.startYear, value.endYear]
-        .filter(function (part) { return part != null && part !== ""; }).join("~");
-    }
-    return String(value);
-  }
-  function baziBoardView(boardData) {
-    var labels = { year: "年", month: "月", day: "日", hour: "时" };
-    var wuxing = boardData.wuxing || {}, nayin = boardData.nayin || {};
-    var facts = [
-      digestFact("四柱十神", digestPillars(boardData.pillars, boardData.ten_gods)),
-      digestFact("日主", boardData.day_master),
-      digestFact("纳音", Object.keys(labels).map(function (key) {
-        return labels[key] + " " + (nayin[key] || "—");
-      }).join(" · ")),
-      digestFact("五行", Object.keys(wuxing).map(function (key) { return key + (wuxing[key] || 0); }).join(" ")),
-      digestFact("神煞", (boardData.shensha || []).map(function (item) {
-        return item.name + "（" + (item.pillars || []).join("、") + "柱）";
-      }).join("；"))
-    ];
-    // 对象/数组核心事实：逐柱十神（含藏干）与逐柱神煞，通用摘要原本整段跳过。
-    var detail = boardData.ten_god_detail || {}, byPillar = boardData.shensha_by_pillar || {};
-    Object.keys(labels).forEach(function (key) {
-      var item = detail[key] || {}, parts = [];
-      if (item.main) parts.push(item.main + (item.main_desc ? "（" + item.main_desc + "）" : ""));
-      var hidden = (item.hidden || []).map(function (x) { return x.gan + x.shi_shen; });
-      if (hidden.length) parts.push("藏干 " + hidden.join("、"));
-      if (parts.length) facts.push(digestFact(labels[key] + "柱十神", parts.join(" · ")));
-      var shensha = (byPillar[key] || []).map(function (x) { return x.name; });
-      if (shensha.length) facts.push(digestFact(labels[key] + "柱神煞", shensha.join("、")));
-    });
-    var current = boardData.current || {};
-    if (current.dayun) facts.push(digestFact("当前大运", current.dayun + "（" +
-      (current.dayun_range || []).join("-") + "，" + (current.age || "—") + "岁）"));
-    if (boardData.target_year) {
-      var liunian = null, liuyue = null;
-      (boardData.liunian || []).forEach(function (yearItem) {
-        if (yearItem.year !== boardData.target_year) return;
-        liunian = yearItem;
-        (yearItem.liuyue || []).forEach(function (monthItem) {
-          if (monthItem.month === boardData.target_month) liuyue = monthItem;
-        });
-      });
-      facts.push(digestFact("推演时点", boardData.target_year + "年" +
-        (liunian ? " " + liunian.ganzhi : "") +
-        (liuyue ? " · " + boardData.target_month + "月 " + liuyue.ganzhi + "（节气月柱）" : "")));
-    }
-    return digestCard("八字", facts);
-  }
-  BOARD_VIEWS.bazi = baziBoardView;
-  function ziweiBoardView(boardData) {
-    var palaces = (boardData.palaces || []).slice().sort(function (a, b) {
-      return (a.index || 0) - (b.index || 0);
-    });
-    var facts = [
-      digestFact("农历", boardData.lunarDate),
-      digestFact("干支", boardData.chineseDate),
-      digestFact("五行局", boardData.fiveElementsClass),
-      digestFact("命主身主", "命主 " + (boardData.soul || "—") + " · 身主 " + (boardData.body || "—"))
-    ];
-    var soul = null;
-    palaces.forEach(function (palace) { if (palace.name === "命宫") soul = palace; });
-    if (soul) facts.push(digestFact("命宫", (soul.heavenlyStem || "") + (soul.earthlyBranch || "") +
-      " · " + digestStars(soul.majorStars)));
-    facts.push(digestFact("十二宫主星", palaces.map(function (palace) {
-      return palace.name + " " + digestStars(palace.majorStars, 2);
-    }).join("；")));
-    var mutagens = {};
-    palaces.forEach(function (palace) {
-      [palace.majorStars, palace.minorStars].forEach(function (stars) {
-        (stars || []).forEach(function (star) {
-          if (star.mutagen && !mutagens[star.mutagen]) {
-            mutagens[star.mutagen] = star.name + "化" + star.mutagen + "落" + palace.name;
-          }
-        });
-      });
-    });
-    ["禄", "权", "科", "忌"].forEach(function (key) {
-      if (mutagens[key]) facts.push(digestFact("生年四化", mutagens[key]));
-    });
-    var horo = boardData.horoscope || {};
-    if (horo.decadal) facts.push(digestFact("大限", (horo.decadal.heavenlyStem || "") +
-      (horo.decadal.earthlyBranch || "") + (digestRange(horo.decadal.range) ? " · " + digestRange(horo.decadal.range) + "岁" : "")));
-    if (horo.yearly) facts.push(digestFact("流年", (horo.yearly.heavenlyStem || "") +
-      (horo.yearly.earthlyBranch || "") + (digestRange(horo.yearly.solarRange) ? " · " + digestRange(horo.yearly.solarRange) : "")));
-    if (horo.monthly) facts.push(digestFact("流月", (horo.monthly.heavenlyStem || "") +
-      (horo.monthly.earthlyBranch || "") + (digestRange(horo.monthly.solarRange) ? " · " + digestRange(horo.monthly.solarRange) : "")));
-    return digestCard("紫微命盘", facts);
-  }
-  BOARD_VIEWS.ziwei = ziweiBoardView;
-  function astroBoardView(boardData) {
-    function pos(item) {
-      if (!item) return "—";
-      return (item.sign || "—") + " " + (item.degree || "") +
-        (item.house ? " · 第" + item.house + "宫" : "");
-    }
-    var facts = [
-      digestFact("太阳", pos(boardData.sun)),
-      digestFact("月亮", pos(boardData.moon)),
-      digestFact("上升", pos(boardData.asc)),
-      digestFact("中天", pos(boardData.mc)),
-      digestFact("宫制", boardData.house_system),
-      digestFact("元素", Object.keys(boardData.element || {}).map(function (key) {
-        return key + (boardData.element[key] || 0);
-      }).join(" "))
-    ];
-    facts.push(digestFact("行星落座", (boardData.planets || []).filter(function (planet) {
-      return planet.key !== "sun" && planet.key !== "moon";
-    }).map(function (planet) {
-      return planet.name + " " + (planet.sign || "—") + " " + (planet.degree || "") +
-        (planet.house ? " 第" + planet.house + "宫" : "") + (planet.retro ? " 逆行" : "");
-    }).join("；")));
-    facts.push(digestFact("主要相位", (boardData.aspects || []).slice(0, 8).map(function (aspect) {
-      return aspect.a + " " + aspect.name + " " + aspect.b + "（" + aspect.orb + "°）";
-    }).join("；")));
-    return digestCard("占星本命盘", facts);
-  }
-  BOARD_VIEWS.astrology = astroBoardView;
-  function pairBoardFacts(boardData, kind) {
-    var first = boardData.a_data || {}, second = boardData.b_data || {}, cross = boardData.cross || {};
-    var facts = [digestFact("甲方", first.name || "甲方"), digestFact("乙方", second.name || "乙方")];
-    if (kind === "bazi") {
-      facts.push(digestFact("甲方四柱十神", digestPillars(first.pillars, first.ten_gods)));
-      facts.push(digestFact("乙方四柱十神", digestPillars(second.pillars, second.ten_gods)));
-      facts.push(digestFact("甲方日主", (first.day_master || "—") + " · " +
-        ((first.strength || {}).level || "—") + " / " + ((first.strength || {}).favor || "—")));
-      facts.push(digestFact("乙方日主", (second.day_master || "—") + " · " +
-        ((second.strength || {}).level || "—") + " / " + ((second.strength || {}).favor || "—")));
-      var day = cross.day_pillar_relation || {}, dayPair = day.pair || {};
-      facts.push(digestFact("日柱夫妻宫", (dayPair.a || "—") + " / " + (dayPair.b || "—") + " · " +
-        (day.relations || []).map(function (relation) { return relation.relation; }).join("、")));
-      facts.push(digestFact("柱位关系", (cross.pillar_groups || []).filter(function (group) {
-        return (group.relations || []).some(function (relation) {
-          return !/无合冲刑害破/.test(relation.relation || "");
-        });
-      }).slice(0, 8).map(function (group) {
-        return group.who + "：" + (group.relations || []).filter(function (relation) {
-          return !/无合冲刑害破/.test(relation.relation || "");
-        }).map(function (relation) { return relation.relation; }).join("、");
-      }).join("；")));
-      var tenGod = cross.ten_god_cross || {};
-      facts.push(digestFact("跨盘十神", "甲看乙 " + (tenGod.a_day_master_over_b || []).map(function (x) {
-        return x.who + "=" + x.ten_god;
-      }).join("、") + "；乙看甲 " + (tenGod.b_day_master_over_a || []).map(function (x) {
-        return x.who + "=" + x.ten_god;
-      }).join("、")));
-      var spouse = cross.spouse_star || {};
-      ["a_spouse_star_in_b", "b_spouse_star_in_a"].forEach(function (key) {
-        var item = spouse[key];
-        if (item) facts.push(digestFact("配偶星 " + (item.seen_from || key),
-          (item.target_gods || []).join("、") + "：" + (item.present ? "对方盘中可见" : "对方盘中未见")));
-      });
-    } else if (kind === "ziwei") {
-      ["命宫", "夫妻宫", "福德宫"].forEach(function (name) {
-        [first, second].forEach(function (person, index) {
-          var palace = person[name] || {};
-          facts.push(digestFact((index ? "乙方" : "甲方") + name, (palace.branch || "—") +
-            " · " + digestStars(palace.majorStars, 3)));
-        });
-      });
-      [first, second].forEach(function (person, index) {
-        var mutagen = person.birth_mutagens || {}, parts = [];
-        ["禄", "权", "科", "忌"].forEach(function (key) {
-          (mutagen[key] || []).forEach(function (star) { parts.push(star.name + "化" + key); });
-        });
-        if (parts.length) facts.push(digestFact((index ? "乙方" : "甲方") + "生年四化", parts.join("、")));
-      });
-      ["夫妻宫对照", "命宫对照", "福德宫对照"].forEach(function (key) {
-        var item = cross[key] || {};
-        if (item.a || item.b) facts.push(digestFact(key, (item.a && item.a.branch ? item.a.branch : "—") +
-          " / " + (item.b && item.b.branch ? item.b.branch : "—")));
-      });
-      facts.push(digestFact("四化投射", (cross["四化投射"] || []).map(function (item) {
-        return item.from + " " + item.star + "化" + item.mutagen + "→" + item.to_name + item.to_palace;
-      }).slice(0, 8).join("；")));
-      ["运限时间线"].forEach(function (key) {
-        var item = cross[key] || {};
-        if (item.a || item.b) facts.push(digestFact(key, "甲 " + ((item.a || {}).decadal || {}).name +
-          " · 乙 " + ((item.b || {}).decadal || {}).name));
-      });
-    } else {
-      [first, second].forEach(function (person, index) {
-        var label = index ? "乙方" : "甲方";
-        facts.push(digestFact(label + "三方", "太阳 " + ((person.sun || {}).sign || "—") +
-          " · 月亮 " + ((person.moon || {}).sign || "—") + " · 上升 " + ((person.asc || {}).sign || "—")));
-      });
-      facts.push(digestFact("跨盘相位", (cross.aspects || []).slice(0, 10).map(function (aspect) {
-        return aspect.a + " " + aspect.name + " " + aspect.b + "（" + aspect.orb + "°）";
-      }).join("；")));
-    }
-    return facts;
-  }
-  function baziMarriageBoardView(boardData) {
-    return digestCard("八字合婚", pairBoardFacts(boardData, "bazi"));
-  }
-  BOARD_VIEWS.bazi_marriage = baziMarriageBoardView;
-  function ziweiMarriageBoardView(boardData) {
-    return digestCard("紫微合婚", pairBoardFacts(boardData, "ziwei"));
-  }
-  BOARD_VIEWS.ziwei_marriage = ziweiMarriageBoardView;
-  function astroMarriageBoardView(boardData) {
-    return digestCard("占星合盘", pairBoardFacts(boardData, "astro"));
-  }
-  BOARD_VIEWS.astrology_marriage = astroMarriageBoardView;
-  function huangliBoardView(boardData, board) {
-    var isPair = board && board.feature === "huangli_pair";
-    var info = boardData.jieqi_info || {};
-    var currentJieqi = info.current || info.prev || {};
-    var nextJieqi = info.next || {};
-    var facts = [
-      digestFact(isPair ? "择日" : "公历", boardData.solar),
-      digestFact("农历", boardData.lunar + " · " + (boardData.week || "")),
-      digestFact("干支生肖", (boardData.ganzhi || "") + " · " + (boardData.shengxiao || "")),
-      digestFact("宜", (boardData.yi || []).slice(0, 12).join("、")),
-      digestFact("忌", (boardData.ji || []).slice(0, 12).join("、")),
-      digestFact("吉神", (boardData.jishen || []).join("、")),
-      digestFact("凶煞", (boardData.xiongsha || []).join("、")),
-      digestFact("冲煞", (boardData.chong || "") + " · " + (boardData.sha || "") + " · 空亡 " + (boardData.kongwang || "")),
-      digestFact("值神", (boardData.tianshen || "") + "（" + (boardData.tianshen_type || "") + "）· " + (boardData.zhixing || "")),
-      digestFact("节气", (currentJieqi.name || "—") + (nextJieqi.name ? " → " + nextJieqi.name + "（" + (nextJieqi.time || "") + "）" : ""))
-    ];
-    return digestCard(isPair ? "双人择日" : "老黄历", facts);
-  }
-  BOARD_VIEWS.huangli = huangliBoardView;
-  BOARD_VIEWS.huangli_pair = huangliBoardView;
-  function boardView(featureName, board) {
-    if (!board) return "";
-    var renderProjection = BOARD_VIEWS[featureName] || generalBoardView;
-    try { return renderProjection(board.data, board); }
-    catch (error) { warn("盘面投影渲染失败：" + featureName, error); return ""; }
-  }
   function sessOf(container, feature) {
     var f = feature || S.feature;
     var slot = "";
@@ -373,38 +46,6 @@
     }
     return Core.session(f, slot);
   }
-  /* ===== 重绘保护（全功能共用，禁止再给单个功能写 xxxKeepOutputs） =====
-     盘面/卦面/牌面身份不变的重绘（紫微点宫位、切视图等）必须把 AI 输出容器原样挂回：
-     节点不动 → 追问事件、流式 DOM 引用、归档链全部随节点保留。
-     容器清单来自 Core.outsOf(feature) 注册表，新增功能自动纳入。 */
-  var OUT_CACHE = {};
-  function preserveOutputs(container, paint, feature) {
-    var f = feature || S.feature;
-    if (!OUT_CACHE[f]) OUT_CACHE[f] = {};
-    var sels = Core.outsOf(f);
-    sels.forEach(function (sel) {
-      var el = $(sel);
-      if (el) OUT_CACHE[f][sel] = el;      // 当前视图有就刷新缓存；没有就留着上次节点
-    });
-    paint();
-    sels.forEach(function (sel) {
-      var fresh = $(sel), old = OUT_CACHE[f][sel];
-      if (!fresh) {
-        // 重绘后的视图不含这个输出槽（如紫微切 tab 把 st.sel 重置为 null、
-        // 或切到命格视图时 #zw-d-ai-out 根本不渲染）：paint 的 innerHTML 已让
-        // 缓存节点脱离 DOM。若直接 return，正在流式写入的 body 引用就悬空，
-        // 解读卡「凭空消失」。把旧节点挂回容器末尾保活，切回对应视图时下一次
-        // preserveOutputs 会把它 replaceChild 归位——节点身份不变、追问链不断。
-        // appendChild 对已挂载节点会自动移动，无需 parentNode 守卫。
-        if (old && container && old.parentNode !== container) container.appendChild(old);
-        return;
-      }
-      if (old && old !== fresh) {
-        if (fresh.parentNode) fresh.parentNode.replaceChild(old, fresh);
-      } else OUT_CACHE[f][sel] = fresh;
-    });
-  }
-  function clearOutCache(feature) { delete OUT_CACHE[feature || S.feature]; }
   /* 盘面身份变化（换盘/换卦/换牌/切子功能）时统一归档旧轮，对象与 DOM 同步后重建。
      rk+question 严格相等才算同轮：dataset 缺失时从 ReadingSession 兜底。 */
   function archiveBeforeRepaint(container, feature) {
@@ -423,19 +64,6 @@
   var hlApplyMode = null;
   // 每个功能持有自己的舞台容器。切到别的功能时只隐藏，正在进行的 AI 流式解读
   // 仍写到原容器里继续跑；切回来时提问框、解读结果、追问链都原样还在。
-  function stageEl() {
-    var f = S.feature;
-    var el = S.stageCache[f];
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "p-wrap";
-      el.id = "p-stage-" + f;
-      el.dataset.feature = f;
-      $("#p-content").appendChild(el);
-      S.stageCache[f] = el;
-    }
-    return el;
-  }
   try {
     var raw = localStorage.getItem("zw-profile");
     if (raw) S.profile = JSON.parse(raw);
@@ -450,20 +78,7 @@
   if (!S.profile || S.profile.id == null || !S.profile.token) S.profile = null;
   requestGate.syncProfile(S.profile);   // 初始化代次；本次启动新建的内存不应被清空
 
-  var $ = function (s, r) { return (r || document).querySelector(s); };
-  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
-  // 静默失败留痕：以前大量 .catch(function(){}) 把网络/解析错误吞掉，
-  // 用户点了没反应、开发者也查不到。降级场景至少进 console，关键操作给用户提示。
-  function warn(tag, e) { if (window.console && console.warn) console.warn("[命理馆] " + tag, e || ""); }
-  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
-    return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c];
-  }); };
-
   /* ---------------- 工具 ---------------- */
-  function toast(msg) {
-    var t = $("#p-toast"); t.textContent = msg; t.classList.add("show");
-    clearTimeout(toast._t); toast._t = setTimeout(function () { t.classList.remove("show"); }, 2200);
-  }
   function authParam() {
     return S.profile ? "&profile_id=" + S.profile.id + "&token=" + encodeURIComponent(S.profile.token) : "";
   }
@@ -550,22 +165,13 @@
   }
   /* 销毁所有功能舞台缓存（提问/解读/追问/门禁 DOM）。登录或退出都必须调用：
      否则其它功能里"未登录态"缓存的舞台（带门禁）在登录后切回去仍是门禁。 */
-  function dropStages() {
-    Object.keys(S.stageCache).forEach(function (k) {
-      var el = S.stageCache[k];
-      requestGate.invalidateOwner(el);
-      if (el && el.parentNode) el.parentNode.removeChild(el);
-      delete S.stageCache[k];
-    });
-    S.busyKeys = {};
-  }
   /* 退出登录时清空本账号全部前端缓存：各功能舞台上的提问/解读/追问、命盘、
      紫微 session 缓存、个人中心的历史与出生信息。避免退出后仍能翻到上一个人的对话。 */
   function clearUserData() {
     clearAllSnaps();
     dropStages();
     Core.clearAll();                    // v116：解读对象仓库随用户数据一起清空
-    OUT_CACHE = {};                     // v121：重绘保护缓存按用户隔离，退出即清
+    Portal.stage.clearAllOutCache();    // v121：重绘保护缓存按用户隔离，退出即清
     S.profileBirth = null;
     S.profileBirthLoading = false;
     S.zw = null; S.zwFromProfile = false;
@@ -689,11 +295,7 @@
     try {
       // v123：各输出槽单独存一份。紫微命格槽(#zw-ai-out)与宫位槽(#zw-d-ai-out)互斥，
       // 只读当前视图的 rootHtml 会丢掉另一槽的解读卡；缓存里保留暂未挂回的节点。
-      var outHtml = {};
-      Core.outsOf(feat).forEach(function (sel) {
-        var el = $(sel, st) || (OUT_CACHE[feat] && OUT_CACHE[feat][sel]);
-        if (el) outHtml[sel] = el.innerHTML;
-      });
+      var outHtml = Portal.stage.outputSnapshot(feat, st);
       sessionStorage.setItem(snapKey(feat), JSON.stringify({
         // v127：会话边界=本次打开页面。epoch 是内存随机值，刷新即变；
         // 恢复时 epoch 不符的快照一律丢弃，杜绝上次打开的对话串进当前功能页。
@@ -766,7 +368,6 @@
         // 当前视图没有的槽暂存，切到对应视图时由 preserveOutputs 挂回。
         var tmp = document.createElement("div");
         if (snap.rootHtml != null) tmp.innerHTML = snap.rootHtml;
-        if (!OUT_CACHE[feat]) OUT_CACHE[feat] = {};
         Core.outsOf(feat).forEach(function (sel) {
           var html = snap.outHtml && snap.outHtml[sel];
           var src = null;
@@ -779,10 +380,7 @@
             src = tmp.querySelector(sel) || tmp.querySelector("#" + id);
           }
           if (!src) return;
-          var dst = $(sel, root);
-          if (dst) { dst.innerHTML = src.innerHTML; OUT_CACHE[feat][sel] = dst; }
-          else OUT_CACHE[feat][sel] = src;
-          restored = true;
+          restored = Portal.stage.restoreOutput(feat, sel, src, root) || restored;
         });
       } else if (snap.rootHtml != null && root) {
         // 其他功能结果区是静态 HTML，快照整块回填即可（盘面本身不重绘）。
@@ -834,7 +432,6 @@
     }
     var tmp = document.createElement("div");
     if (snap.rootHtml != null) tmp.innerHTML = snap.rootHtml;
-    if (!OUT_CACHE[featName]) OUT_CACHE[featName] = {};
     Core.outsOf(featName).forEach(function (sel) {
       var html = snap.outHtml && snap.outHtml[sel];
       var src = null;
@@ -846,10 +443,7 @@
         src = tmp.querySelector(sel) || tmp.querySelector("#" + id);
       }
       if (!src) return;
-      var dst = $(sel, stage);
-      if (dst) { dst.innerHTML = src.innerHTML; OUT_CACHE[featName][sel] = dst; }
-      else OUT_CACHE[featName][sel] = src;
-      restored = true;
+      restored = Portal.stage.restoreOutput(featName, sel, src, stage) || restored;
     });
     if (restored) rebindFollows(stage);
     return restored;
@@ -2273,7 +1867,7 @@
           guaCard("变卦", boardData.bian_gua, bianUpper, bianLower, true, "第 " + boardData.moving + " 爻动") +
         '</div></div></div>';
     }
-    BOARD_VIEWS.meihua = mhBoardView;
+    Portal.board.register("meihua", mhBoardView);
     var mhDrawing = false;
     function castMeihua(autoAskQ) {
       if (mhDrawing) return;
@@ -2413,7 +2007,7 @@
       return '<div class="p-result">' + resultTitle("牌面") +
         '<div class="p-card">' + showCards(boardData.cards || [], boardData.spread) + '</div></div>';
     }
-    BOARD_VIEWS.tarot = trBoardView;
+    Portal.board.register("tarot", trBoardView);
     function askTarot(deck, q) {
       var useStar = $("#tr-star") && $("#tr-star").checked && S.profile ? "&use_star=1" : "";
       streamAI("tarot", trParam() + "&q=" + encodeURIComponent(q) + "&deck=" + encodeURIComponent(deck) + useStar + authParam(), q, $("#tr-result"), $("#tr-result").dataset.rk);
@@ -5126,7 +4720,7 @@
         '<div class="ly-yaos">' + yaoRows + '</div>' +
       '</div></div>';
   }
-  BOARD_VIEWS.liuyao = liuyaoBoardView;
+  Portal.board.register("liuyao", liuyaoBoardView);
 
   /* 奇门表单的「?」是真正的备注触发器：点击弹出说明，再点/点外部/ESC 关闭。
      舞台会整体重绘，故用 document 事件委托，气泡全局单例。 */
@@ -5336,7 +4930,7 @@
         '<div class="qm-grid">' + cells + '</div>' +
       '</div></div>';
   }
-  BOARD_VIEWS.qimen = qmBoardView;
+  Portal.board.register("qimen", qmBoardView);
 
   /* ---------------- 启动 ---------------- */
   // 盘面事实不再对用户展开：所有功能由引擎确定性运算保证正确，结果区只展示可读盘面。

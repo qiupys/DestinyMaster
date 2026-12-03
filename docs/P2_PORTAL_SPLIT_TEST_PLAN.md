@@ -1,0 +1,158 @@
+# portal.js 拆分前端测试方案
+
+日期：2026-12-02。基线：提交 `c20abf6`（v148 + 拆分设计文档）。
+执行顺序：**测试方案 → 当前基线 → 设计方案 → 工程实现 → 完整矩阵**。
+范围：`portal.js` 渐进拆分为 `web/portal/**/*.js`；只改测试基础设施、测试清单和文档，不在本批搬产品函数。真实模型继续 mock；命理确定性计算与紫微 JSON 契约按现有测试口径运行，不部署、不 push。
+
+## 1. 风险到断言的映射
+
+拆分失败的典型方式不是语法错，而是「文件加了没加载」「函数搬走后护栏还在读旧文件」「同名函数两份」「模块加载时序改变」「DOM 状态还在但对象没了」「异步新响应覆盖旧响应」「视觉尺寸悄悄变化」。因此测试方案锁定以下不变量。
+
+| 编号 | 风险 | 必须可执行的断言 |
+|---|---|---|
+| B1 | 只新增 JS 文件但未写进 `index.html` | `web/portal/**/*.js` 文件集合与页面 `script src` 中 `/portal/` 集合完全相等；无重复 `src` |
+| B2 | 入口不再最后执行 | `portal.js` 必须是最后一个业务脚本；`request-gate`、`reading-core`、`markdown` 及其依赖在它之前 |
+| B3 | 模块缺版本导致缓存混杂 | 每个 `/portal/*.js` 与 `/portal/features/*.js` 都有 `?v=<n>`；只有实际改动的文件 bump |
+| B4 | 护栏仍只读 `web/portal.js`，迁移后漏检 | 六处 Python 源码护栏统一通过 `portal_sources.py` 读取所有 portal JS；断言集合不减少 |
+| B5 | 函数/投影重复定义或漏注册 | 关键符号在 bundle 中恰好定义一次；12 个功能恰好一个专属 projector；`Core.FEATURES` 每项都有页面渲染注册 |
+| B6 | 下层反向依赖上层或引入新全局状态 | 依赖方向静态白名单：`base/storage/api/stage/board/forms/reading/snapshot/account/features/profile/admin` 不得反向引用上层的具名函数；不得新增事件总线 |
+| B7 | 空 catch、`except: pass` 回潮 | 空 catch 扫描覆盖全部 portal 模块，失败信息带相对文件名和行号 |
+| B8 | 只读 Board 摘要被写入按钮/事件 | 运行时 12 功能归档摘要非空，且不含 `.tool-ai/.p-suggest/.p-switch`；projector 静态源码不含 `button/input/onclick/addEventListener` |
+| C1 | Board 与 Reading 不同步 | 对象契约矩阵 169 项不变：问题、`rk`、冻结 Board、参与人、slot、追问、快照 JSON |
+| C2 | 重绘冲掉解读卡 | 同盘重绘保留 `.p-ai.done`；换盘先归档；紫微切宫位/取消宫位时输出节点不悬空 |
+| C3 | SSE 未 `completed` 被当成功 | mock 断流 EOF、失败、取消、`completed` 四条协议；失败作废未完成轮，保留 Board，允许同轮重试 |
+| C4 | 请求乱序/换号串会话 | 同一 scope 新请求淘汰旧请求；A→B 清会话；同账号改名不清；黄历旧日、紫微旧年、六爻旧盘迟到均不得落地 |
+| C5 | 黄历个人/双人切 tab 归档错位 | 旧轮先按发起时 feature 归档；标题、Board、分享图与日期快照同源 |
+| C6 | 刷新或退出后串旧对话 | 页面 epoch + profileToken 双校验；刷新清快照；退出清 Core/命盘缓存/输出缓存 |
+| V1 | 视觉尺寸回潮 | 桌面 1280×900、移动 390×844 下，12 功能固定状态的结构/计算样式指纹与基线一致；截图存档供人工复核 |
+| V2 | 字体、控件高、宽度源被覆盖 | `test_frontend_tokens.py` 全过；运行时抽检 `.p-card`、`.ui-control`、`.bz-options`、`.mrg-person`、紫微宫位卡的 computed style |
+| P1 | 拆分后首屏变慢 | 只测本地可控项：脚本数、`DOMContentLoaded`、首屏 JS 解析耗时、一次功能切换 Layout 次数；记录基线，不作为线上 P99 承诺 |
+
+## 2. 测试分层与执行入口
+
+### L0：语法与装载契约
+
+- 所有 `web/portal.js`、`web/portal/**/*.js` 过 `node --check`。
+- 新增 `tests/api/test_portal_bundle.py`：
+  - JS 文件集合 = 页面脚本集合；脚本顺序固定；无重复 src；
+  - 每个模块 `?v=` 存在；
+  - `base.js` 必须最先、`portal.js` 必须最后；
+  - 每个模块有依赖命名空间硬失败语句，禁止静默降级；
+  - 每个脚本只有一个顶层 `"use strict"` 语义来源；不得用 `defer`/`async`/动态 `import`。
+- 不把「某个函数字符串出现」当作模块加载通过的证据，加载问题必须由浏览器 `pageerror` 与运行时断言兜底。
+
+### L1：对象与请求纯逻辑单测（现有，禁止放宽）
+
+- `test_request_gate.js`：14 项，scope/owner/账号 epoch/退出/改名。
+- `test_reading_core.js`：对象创建、归档、追问、abort、快照 v1/v2、孤儿 Board、冻结共享。
+- `test_contract_matrix.js` + `tests/contracts.json`：12 功能 × 不变量，169 项；新增功能先改契约，不写功能专属测试。
+- `test_mutation_probes.js`：4 项；确认把历史 bug 注入临时副本后矩阵会失败。
+- 拆分只改变函数所在文件，不改变这些测试；若某断言必须改，需在方案中列明等价替代并保留覆盖强度。
+
+### L2：源码护栏 bundle 化（P0 核心）
+
+新增测试侧读取器 `tests/api/portal_sources.py`：
+
+```text
+PORTAL_JS_FILES     固定顺序的 web/portal/*.js + web/portal/features/*.js 清单
+SHELL_JS            web/portal.js
+BUNDLE_TEXT         按上述顺序拼接，附带每个片段的来源文件名
+find(symbol)        返回符号所在 (相对路径, 行号)
+count(symbol)       返回 bundle 中符号出现次数
+```
+
+- 当前仓库没有 `web/portal/`，读取器先以 `web/portal.js` 作为唯一 bundle 成员，保证 **P0 实现前后断言集合完全相同**。
+- 六个现有护栏切到读取器：`test_reading_core_guard.py`、`test_frontend_tokens.py`、`test_bazi_liuyue.py`、`test_ziwei_palace_focus.py`、`test_no_silent_except.py`、`test_runtime_assets.py`。
+- 切换策略：只替换数据来源，不删断言、不降低计数、不把 `assertIn` 改为 `assertTrue(True)`。每个失败信息必须指出来源文件。
+- 新增 bundle 层断言：`Core.followNote` / `Core.outsOf` / `BOARD_VIEWS` / `preserveOutputs` / `archiveBeforeRepaint` / `sessOf` / `Core.findReadingById` / `sess.find|begin|finish` / `putBoard` 唯一入口；12 个 projector 恰好注册一次；没有第二份 `FEATURES` 选择器表。
+- `portal_sources.py` 固定顺序必须与 `test_portal_bundle.py` 的页面脚本顺序同源；加文件忘记加载、加载文件忘记扫描都会失败。
+
+### L3：真实浏览器行为矩阵（现有，禁止用单测替代）
+
+- `test_markdown_safety.js`：9/9，流式、完成、历史、追问四处统一走 `SafeMarkdown.render`。
+- `test_request_isolation.js`：8/8，跨标签换号、档案迟到、六爻连点、黄历归档与乱序日期、紫微旧年份、无 JS 异常。
+- `test_reading_e2e.js`：54/54，六爻 roundtrip、追问、去重、归档、刷新、退出、双人 Person、错误路径。
+- `test_browser_matrix.js`：12 功能 × 7 场景，161/161；真实 calc、mock AI。
+- 每阶段 P1–P5 结束后都跑 `node tests/js/run_matrix.js`。**新增测试也加入这条命令**，避免只在某次手工执行里绿。
+
+### L4：视觉与计算样式基线（P0 采集，P1 起启用比对）
+
+新增 `tests/js/capture_portal_baseline.js`：
+
+- 固定环境：1280×900 与 390×844；锁定时区 `Asia/Shanghai`、语言 `zh-CN`、动画禁用、字体等待完成；AI SSE 固定文本/hid；紫微 horoscope 固定对象；随机起卦/抽牌类先记录一次真实 calc 响应为本地 fixture，后续重放同一 fixture。
+- 每个功能采五个状态：`empty`（表单可见）、`board`（盘面可见）、`answered`（首次解读完成）、`archived`（换问题后归档可见）、`followup`（追问完成）。
+- 产物：
+  - 截图：`tests/artifacts/portal-baseline/<viewport>/<feature>/<state>.png`（本地忽略目录）；
+  - 清单：`tests/frontend-baseline.json`（入库，记录相对路径、sha256、结构指纹、关键 computed style）。
+- 自动断言分两类：
+  1. **可重复指纹**：可见 stage 的元素计数、关键节点文本（数字/日期/fid 归一化）、`getBoundingClientRect()` 取整、字号/行高/控件高/内容宽等 computed style；
+  2. **截图存档**：PNG 只在相同机器/字体环境下做 `sha256` 辅助提示；字体/抗锯齿差异不作为阻断条件，必须由结构指纹决定通过。
+- 重点组件：紫微 12 宫、八字 `.bz-options`、黄历双人 tab、合婚 `.mrg-person` 双栏、移动端抽屉与提问卡。
+- 拆分过程中若结构指纹变化但属于预期重构，先更新方案说明与基线，不允许无声刷新基线。
+
+### L5：性能与资源（本地可控探针）
+
+- 统计 `index.html` 业务脚本数量与总字节；拆分允许脚本数增加，但首屏不能额外发起 fetch。
+- `performance.getEntriesByType("resource")` 记录 JS 解析/下载；`DOMContentLoaded` 前后差；一次功能 hash 切换的 Layout 次数（通过 PerformanceObserver 或浏览器 tracing）。
+- 只与同一台机器上的 P0 基线比较，记录数值；不宣称线上 P99、不设 100x 类目标。
+- 每批检查是否有 ResourceWarning / 子进程残留；真实 AI mock 下不允许启动 `codebuddy`。
+
+## 3. 隔离与兼容边界
+
+- 浏览器测试统一 mock AI/RAG；紫微 PythonMonkey 由真实 HTTP 浏览器矩阵覆盖，不进 TestClient。
+- 测试账号注册在临时本地服务；不读生产数据库，不改线上 nginx/systemd，不执行部署。
+- 视觉 fixture 只存本地忽略目录；入库清单不含出生资料、token、hid 之外的用户数据（hid 用固定测试值）。
+- 不引入 React/Vue/TypeScript/构建工具；不把 SSE 状态机搬进事件总线；不改 `Reading.rk`、`data-rk`、`storageVersion:2`、dedupe key。
+- 不趁拆分修 `S.busy=false` 等噪声，不改后端协议与 CSS token。
+
+## 4. P0 实施顺序与当前基线
+
+1. 先跑完整矩阵，记录当前阶段计数与耗时。
+2. 写 `portal_sources.py` 与 `test_portal_bundle.py`；在 `web/portal/` 不存在时仍读 `web/portal.js`，保证六处护栏可无感切换。
+3. 六处护栏切 bundle 读取，逐处对比断言数量；失败必须先修读取器，不允许删断言。
+4. 加视觉采集脚本并生成一次基线；把清单入库、截图留在忽略目录。
+5. 重新跑 `node tests/js/run_matrix.js`，与当前基线逐项对照。
+6. 文档写清实际通过数、跳过项、mock 范围、未部署范围。
+
+## 5. 通过标准
+
+| 阶段 | 最低标准 |
+|---|---|
+| P0 | 源码 bundle 读取器 + 装载契约 + 视觉基线可用；完整矩阵不低于现有通过数；无新增误报 |
+| P1 | base/board/stage 抽出后，对象契约、归档摘要、重绘保活、视觉指纹全过 |
+| P2 | reading/snapshot/storage 抽出后，断流重试、completed 门、跨号乱序、刷新快照全过 |
+| P3 | api/forms/account 抽出后，表单必填、出生地联动、登录自动排盘、注册弹窗宽度全过 |
+| P4 | 每个功能迁移后该功能的 7 个浏览器场景与视觉指纹全过； projector 仍恰好一个 |
+| P5 | `portal.js` 只剩编排；全仓无重复功能函数；全矩阵绿；文档与版本号同步 |
+
+任何阶段出现无法在该阶段修复的回归，回到上一阶段提交，不带病继续拆分。
+
+## 6. 执行记录
+
+### 拆分前基线
+
+`node tests/js/run_matrix.js`：全部阶段通过。API 109（12 项既有安全跳过）、Markdown 9、请求代次 14、对象 45、对象契约 169、变异探针 4、请求隔离 8、浏览器高频 54、浏览器链路 161。日志：`tests/matrix-baseline-p0.log`。
+
+### P0 实施结果
+
+- 新增 `tests/api/portal_sources.py`：固定加载顺序读取 portal bundle；拆包未开始时只读 `web/portal.js`，出现 `web/portal/base.js` 后要求全部清单模块存在。六处源码护栏切换到 bundle，断言集合不减。
+- 新增 `tests/api/test_portal_bundle.py` 10 项：脚本集合/顺序/版本、同步 classic script、依赖顺序、缺模块 fail-closed、生命周期与功能渲染函数唯一、12 个 projector 恰好一次、无第二份 FEATURES 注册表、下层不反向依赖上层。
+- 新增 `tests/js/capture_portal_baseline.js`：`record` 固定 AI/horoscope 并录制一次真实 calc；`capture` 以 fixture 重放采集 12 功能 × 2 视口 × 5 状态 = 120 张截图；`verify` 比对结构/计算样式指纹。截图存本地忽略目录，清单 `tests/frontend-baseline.json` 入库（120 条，475,607 字节）。
+- 新增 `tests/js/test_portal_visual_manifest.js` 9 项并纳入 `run_matrix.js`：只校验入库清单 schema，完整视觉比对因截图/fixture 属本地资产而保留独立命令。
+- 修复视觉采集脚本三处测试自身缺陷：固定 `Date.now()` 导致解读卡 id 复用；`fillBeforeCast` 功能换盘必须先填新问题再 cast；追问等待条件应读对象而非 `.pf-hist-fu.done` 类名。均为测试基础设施问题，未改产品代码。
+
+### 最终验证
+
+- `node tests/js/run_matrix.js`：全部阶段通过。API **119**（12 项既有安全跳过，较基线 +10）、Markdown 9、请求代次 14、视觉清单 9、对象 45、对象契约 169、变异探针 4、请求隔离 8、浏览器高频 54、浏览器链路 161。日志：`tests/matrix-final-p0.log`。
+- `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js`：**123 PASS / 0 FAIL**，120 个结构/样式指纹完全一致；截图 PNG 哈希漂移 59 项，按设计仅作提示，不作为阻断条件（字体/抗锯齿/绘制时序会造成字节差异，自动判定以结构指纹为准）。日志：`tests/visual-verify.log`。
+- `git diff --check`、Python `py_compile`、新增 JS `node --check` 均通过。真实 AI 全程 mock；未部署、未 push；P1–P5 当时尚未执行。
+
+### P1 实施与验收（v150，2026-12-03）
+
+- 只迁 `portal/base.js`、`portal/stage.js`、`portal/board.js`。`S` / RequestGate / Board registry / OUT_CACHE 都只有一份，入口保留单例别名；解读、快照、功能页仍留入口。OUT_CACHE 仅通过 stage 的 `outputSnapshot` / `restoreOutput` 被存量快照访问。
+- `portal_sources.py` 修复“开始拆包就要求所有未来模块存在”的 P0 阶段性错误：只扫描已迁模块，并拒绝 HTML 缺失引用及目录未登记 JS；新增 `MODULE_DEPENDENCIES` 拓扑校验，集合、加载顺序和前置依赖均断言。
+- 与 HEAD 原源码剔注释/空白对照 22 个迁移函数代码全等价。`test_portal_boot.js` 7 项通过，包含缺 board fail-closed、实际注册调用、舞台节点身份、输出槽保活、重复 render 无异常。
+- 发现原设计把四个闭包都描述为首屏前注册不准确：六爻/奇门在顶层，梅花/塔罗嵌套在自己的 render 中。P1 依照真实源码保留迟注册；register 保留旧直接赋值的替换语义，重复 render 不把新闭包误判为冲突。P4 才把这些实现和依赖一起迁出并改为加载前注册。
+- 最终完整矩阵：`node tests/js/run_matrix.js` 全部通过。API **122**（含新增 reader/依赖图 3 项，12 项既有安全跳过）、Markdown 9、请求代次 14、视觉清单 9、P1 启动 7、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161。日志：`tests/matrix-final-p1-complete.log`。
+- `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js` **123 PASS / 0 FAIL**，120 个指纹完全一致；未重新 capture、未改 `tests/frontend-baseline.json`。PNG 哈希漂移 59 仍为既有环境噪声，仅记录，不作为判定条件。日志：`tests/visual-verify-p1.log`。
+- 实际 AI 调用始终 mock；未部署、未 push。P2–P5 未执行。下一阶段须用 `Portal.hooks.saveStageSnap` / `onReadingPersisted` 切断原规划中的 reading→snapshot/profile 回环，不能直接依赖上层。
