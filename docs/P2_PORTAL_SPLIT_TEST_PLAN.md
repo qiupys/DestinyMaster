@@ -139,7 +139,19 @@ P3 只迁 `api.js`、`forms.js`、`account.js`；P2 的 `7922575` 是回退点�
 
 新增 `test_portal_p3.js` 仅测公共模块与跨界适配，不复制 12 功能业务矩阵。先对未拆分的 `7922575` 验证预期 RED，再实现。P3 完成后独立 commit/push。
 
-## 6. P0 实施顺序与当前基线
+## 6. P4 分组测试方案（先于设计与实现）
+
+P4 以 `90e0c81` 为总回退点，按 A/B/C 三个独立可回退提交，不将整组功能一次性搬空入口。每个分组按“测试 RED → 接口设计 → 实现 → 全矩阵 → commit/push”收口。
+
+| 分组 | 先锁定的模块与行为 | 必过断言 |
+|---|---|---|
+| A | `home.js`、`admin.js`、六爻、奇门及通用 UI 片段 | home 真实跳转、stage 复用、六爻/奇门 projector 于加载时注册、奇门备注单例、admin 伪登录/查看日志/关闭的节点与 header、缺四模块均 fail-closed |
+| B | 梅花、塔罗、占星、八字；迁移各自 Board projector 依赖闭包 | 全部 12 个 projector 在首屏前恰好一次注册，归档无交互按钮；真实表单/八字运限/牌面/起卦矩阵不变，缺相应脚本时报错 |
+| C | 三组合婚、黄历共用舞台、紫微、个人中心 | 功能描述符驱动 navigate、huangli_pair alias/onRoute、紫微 restoreSnapshot/questionSelector、profile persisted 与 reset hook 单一注册，旧 renderer 映射移除 |
+
+共同约束：只做等价搬迁与已声明适配器；DOM id、class、rk、Board 归口、route、登录打字位置、样式与脚本顺序契约不改。`Portal.features` 是唯一页面 registry，lhApplyMode/zwS/zwRender 不许复制到 router。每阶段跑新增契约、完整 API/45/169/4/8/54/161，以及 120 个视觉指纹；失败未修复不 commit/push。
+
+## 7. P0 实施顺序与当前基线
 
 1. 先跑完整矩阵，记录当前阶段计数与耗时。
 2. 写 `portal_sources.py` 与 `test_portal_bundle.py`；在 `web/portal/` 不存在时仍读 `web/portal.js`，保证六处护栏可无感切换。
@@ -148,7 +160,7 @@ P3 只迁 `api.js`、`forms.js`、`account.js`；P2 的 `7922575` 是回退点�
 5. 重新跑 `node tests/js/run_matrix.js`，与当前基线逐项对照。
 6. 文档写清实际通过数、跳过项、mock 范围、未部署范围。
 
-## 5. 通过标准
+## 8. 通过标准
 
 | 阶段 | 最低标准 |
 |---|---|
@@ -161,7 +173,7 @@ P3 只迁 `api.js`、`forms.js`、`account.js`；P2 的 `7922575` 是回退点�
 
 任何阶段出现无法在该阶段修复的回归，回到上一阶段提交，不带病继续拆分。
 
-## 6. 执行记录
+## 9. 执行记录
 
 ### 拆分前基线
 
@@ -213,4 +225,14 @@ P3 只迁 `api.js`、`forms.js`、`account.js`；P2 的 `7922575` 是回退点�
 - 新增 `test_portal_p3_boundaries.py` 4 项、`test_portal_p3.js` 12 项：出生/地点/时间收集、Partner 同源、login/reg 宽度、桌面/移动注册、出生地必填、A→B 迟到及三模块缺件。真实 AI/RAG 全 mock。
 - 修正 A→B 测试夹具的时序：不是路由内嵌 page.evaluate、也不靠固定 sleep，而由 Node 显式阻塞 A、等 B 完成、放行 A，确保“迟到”可重复。保持原请求隔离断言，不删测试或放宽覆盖。
 - 完整矩阵：API **130**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、P2 契约 12、P3 契约 12、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161。日志：`tests/matrix-final-p3.log`，命令 `node tests/js/run_matrix.js` 全过。
-- 新模块与入口 bump v152，已迁移的 base/stage/board/reading/snapshot/storage 保持各自版本，CSS 未改。真实 AI 全 mock，未部署。- `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js`：**123 PASS / 0 FAIL**，120 个结构/计算样式指纹与基线一致，截图哈希漂移 59 为既有提示，未刷新基线。日志：`tests/visual-verify-p3.log`。新模块与入口 bump v152，CSS 未改；真实 AI 全 mock，未部署。
+- 新模块与入口 bump v152，已迁移的 base/stage/board/reading/snapshot/storage 保持各自版本，CSS 未改。真实 AI 全 mock，未部署。
+- `VISUAL_MODE=verify node tests/js/capture_portal_baseline.js`：**123 PASS / 0 FAIL**，120 个结构/计算样式指纹与基线一致，截图哈希漂移 59 为既有提示，未刷新基线。日志：`tests/visual-verify-p3.log`。真实 AI 全 mock，未部署。
+
+### P4A 实施与验收（v153，2026-12-03）
+
+- 先于实现建立静态与页面失败基线，再确认首页/管理员/六爻/奇门的 descriptor + 渐进路由设计；不碰梅花、塔罗的迟注册闭包和 P4C 的紫微/黄历/profile 适配。入口由 3,551 行降至 3,011 行。
+- 新增 3 项静态边界：功能 renderer 唯一，六爻/奇门 Board projector 随页面注册且 descriptor 唯一，管理员内存状态及原事件绑定只存在一份。`portal_sources.py` 支持已迁功能的文件集合，不要求未来模块提前存在。
+- 新增 `test_portal_p4a.js` 14 项：首屏前三个 renderer + 两个 projector 注册、首页真实卡片导航及舞台节点身份、奇门方法与年命、备注打开/Escape 单例关闭、管理员内存鉴权/日志/关闭、四种功能模块缺件 fail-closed、无 JS 异常。测试已纳入 `run_matrix.js`，不建立第二套 12 功能业务场景。
+- 源码护栏两处按真实 bundle 边界校正：八字选项卡顺序只检查 `renderBazi` 函数体，功能 descriptor 声明次数限定为 1；奇门运行时测试选择真实已有 `#qm-method`，不是修改生产 id。原断言目标与覆盖未减少。
+- 完整矩阵：API **133**（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1 启动 7、P2 契约 12、P3 契约 12、P4A 页面 14、对象 45、契约 169、变异 4、请求隔离 8、高频 54、链路 161；命令 `node tests/js/run_matrix.js` 全过，日志：`tests/p4a-matrix.log`。真实 AI/RAG 全 mock，未部署。
+- 视觉 verify **123 PASS / 0 FAIL**，120 个结构/计算样式指纹全部一致，PNG 哈希漂移 59 仅作既有环境提示；未刷新基线。日志：`tests/visual-verify-p4a.log`。新增 JS `node --check`、新增 Python `py_compile`、`git diff --check` 均通过。P4A 独立提交，之后才进入 P4B。

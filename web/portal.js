@@ -1,11 +1,14 @@
 /* portal 装配入口：P2 起共享解读、快照与缓存也迁入独立模块。
- * 当前保留功能闭包与个人中心；账号/表单/API 已于 P3 迁出。 */
+ * P4A：首页/管理员/六爻/奇门迁为描述符模块，其余页面保留兼容映射。 */
 (function () {
   "use strict";
   var Portal = window.Portal;
   if (!Portal || !Portal.core || !Portal.state || !Portal.gate || !Portal.ui ||
       !Portal.board || !Portal.stage || !Portal.storage || !Portal.reading ||
-      !Portal.snapshot || !Portal.hooks || !Portal.api || !Portal.forms || !Portal.account) {
+      !Portal.snapshot || !Portal.hooks || !Portal.api || !Portal.forms || !Portal.account ||
+      !Portal.admin || !Portal.features.home || typeof Portal.features.home.render !== "function" ||
+      !Portal.features.liuyao || typeof Portal.features.liuyao.render !== "function" ||
+      !Portal.features.qimen || typeof Portal.features.qimen.render !== "function") {
     throw new Error("portal 基础模块未加载完整：请检查 index.html 脚本顺序");
   }
   // 以下仅是指向单例的类型安全别名，不创建第二份状态或实现。
@@ -19,6 +22,11 @@
   var preserveOutputs = Portal.stage.preserveStreams;
   var clearOutCache = Portal.stage.clearOutCache;
   var PROFILE_REQUEST_OWNER = Portal.api.profileOwner;
+  var hero = Portal.ui.hero, sec = Portal.ui.sec, term = Portal.ui.term;
+  var toolHero = Portal.ui.toolHero, resultTitle = Portal.ui.resultTitle;
+  var aboutDetails = Portal.ui.aboutDetails, steps = Portal.ui.steps;
+  var baziQS = Portal.forms.baziQS;
+
   var chartCacheGet = Portal.storage.getChart, chartCacheSet = Portal.storage.setChart;
   var saveStageSnap = Portal.snapshot.save;
   var restoreStageSnap = Portal.snapshot.restore;
@@ -118,13 +126,17 @@
       return;
     }
     st.dataset.ready = "1";
-    if (feat === "home") { renderHome(); return; }
+    if (feat === "home") {
+      if (!Portal.features.home || typeof Portal.features.home.render !== "function") throw new Error("portal 基础模块未加载完整：home 未注册");
+      Portal.features.home.render(); return;
+    }
     // 紫微同样是命盘类：此前直接 return 漏掉快照恢复，刷新后对话与对象全丢。
     if (feat === "ziwei") { renderZiweiEntry(); restoreStageSnap(feat); return; }
-    var fn = { bazi: renderBazi, meihua: renderMeihua, tarot: renderTarot, huangli: renderHuangli,
-      astrology: renderAstrology, liuyao: renderLiuyao, qimen: renderQimen,
-      bazi_marriage: renderBaziMarriage, ziwei_marriage: renderZiweiMarriage,
-      astrology_marriage: renderAstrologyMarriage }[feat];
+    var route = Portal.features[feat];
+    var fn = route && typeof route.render === "function" ? route.render :
+      { bazi: renderBazi, meihua: renderMeihua, tarot: renderTarot, huangli: renderHuangli,
+        astrology: renderAstrology, bazi_marriage: renderBaziMarriage,
+        ziwei_marriage: renderZiweiMarriage, astrology_marriage: renderAstrologyMarriage }[feat];
     if (fn) {
       fn();
       if (pairAlias && hlApplyMode) hlApplyMode("pair");
@@ -132,110 +144,6 @@
       // 双人择日是老黄历舞台的别名：快照按 huangli_pair 存、舞台按 huangli 建。
       restoreStageSnap(pairAlias ? "huangli_pair" : feat, feat);
     }
-  }
-
-  /* ---------------- 通用渲染块 ---------------- */
-  function hero(tag, title, desc) {
-    return '<div class="p-hero"><span class="p-hero-tag">' + tag + '</span>' +
-      '<h1>' + title + '</h1><p>' + desc + '</p></div>';
-  }
-  function sec(no, title, body) {
-    return '<section class="p-sec"><div class="p-sec-h"><span class="p-sec-no">' + no + '</span><h2>' + title + '</h2></div>' + body + '</section>';
-  }
-  function term(name, desc) {
-    return '<div class="p-term"><b>' + name + '</b><span>' + desc + '</span></div>';
-  }
-  // 参考站工具页风格：居中的标题 + 一行副标题，不使用编号叙事块
-  function toolHero(title, sub) {
-    return '<div class="tool-hero"><h1>' + esc(title) + '</h1><p>' + esc(sub) + '</p></div>';
-  }
-  // 结果区简洁标题（无编号圆圈）
-  function resultTitle(t) {
-    return '<div class="result-title">' + esc(t) + '</div>';
-  }
-  // 折叠的使用说明，放在表单下方，默认收起（用原生 details，浏览器自带开合，不依赖脚本）
-  /* 折叠说明：不能用原生 <details>——实测在用户的 Chrome 环境里 open 属性生效但内容不渲染；
-     用按钮 + .open 类驱动（display 由 CSS 显式控制，不依赖 hidden 属性与 details 机制） */
-  function aboutDetails(title, bullets, note) {
-    return '<div class="about-details">' +
-      '<button class="ad-toggle" type="button" aria-expanded="false"><span class="ad-sign"></span>关于本功能 · 原理与边界</button>' +
-      '<div class="ad-body"><h4>' + esc(title) + '</h4><ul>' +
-      bullets.map(function (b) { return '<li>' + b + '</li>'; }).join("") +
-      '</ul>' + (note ? '<p class="ad-note">' + esc(note) + '</p>' : '') + '</div></div>';
-  }
-  function steps(items) {
-    return '<div class="p-steps">' + items.map(function (it, i) {
-      return '<div class="p-step"><span class="p-step-n">' + (i + 1) + '</span><div class="p-step-body">' + it + '</div></div>';
-    }).join("") + "</div>";
-  }
-
-  // 八字日期部分查询串：日期方式带 calendar/year/...；八字方式带四柱干支
-  function baziQS(p) {
-    if (p.mode === "bazi")
-      return "pillar_year=" + encodeURIComponent(p.pillar_year) + "&pillar_month=" + encodeURIComponent(p.pillar_month) +
-        "&pillar_day=" + encodeURIComponent(p.pillar_day) + "&pillar_time=" + encodeURIComponent(p.pillar_time);
-    return "calendar=" + p.calendar + "&year=" + p.year + "&month=" + p.month + "&day=" + p.day +
-      "&hour=" + p.hour + "&minute=" + p.minute;
-  }
-
-  /* ================= 落地首页 ================= */
-  function renderHome() {
-    var FEATURES = [
-      { feat: "bazi",   tag: "八字命理", name: "八字排盘", desc: "四柱十神、五行喜忌、大运流年，就一张盘继续追问。",
-        icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/>' },
-      { feat: "bazi_marriage", tag: "八字命理", name: "八字合婚", desc: "双方四柱对照：夫妻宫、十神交叉与大运流年，只给可核对的论据，不打分数。",
-        icon: '<path d="M12 21s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.5-7 10-7 10z"/>' },
-      { feat: "ziwei",  tag: "紫微斗数", name: "紫微斗数", desc: "十二宫格局、四化飞星、大限流年，命盘可点宫提问。",
-        icon: '<path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>' },
-      { feat: "ziwei_marriage", tag: "紫微斗数", name: "紫微合婚", desc: "两张命盘的夫妻宫、命宫、福德宫与双向四化交叉，看清关系结构。",
-        icon: '<circle cx="8" cy="12" r="4"/><circle cx="16" cy="12" r="4"/><path d="M12 8v8"/>' },
-      { feat: "meihua", tag: "周易占卜", name: "梅花易数", desc: "时间或手动起卦，本卦互卦变卦与动爻，逐层解读。",
-        icon: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2.1 5-5 2.1 2.1-5 5-2.1z"/>' },
-      { feat: "liuyao", tag: "周易占卜", name: "六爻", desc: "铜钱/时间/数字起卦，纳甲六亲世应与动变，逐爻可核对。",
-        icon: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 8h10M7 12h4M7 16h10"/>' },
-      { feat: "qimen",  tag: "周易占卜", name: "奇门遁甲", desc: "时家转盘拆补定局，九宫八门九星八神与格局，逐宫可复算。",
-        icon: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>' },
-      { feat: "astrology", tag: "西方占卜", name: "占星命盘", desc: "按生日与出生地排出完整本命盘：日月上升、行星落座、宫位与相位。",
-        icon: '<circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="2.5"/>' },
-      { feat: "astrology_marriage", tag: "西方占卜", name: "占星合盘", desc: "两张本命盘的跨盘相位、金星火星落宫与日月要素对照，看清相处结构，不打分数。",
-        icon: '<circle cx="8" cy="12" r="4"/><circle cx="16" cy="12" r="4"/><path d="M12 8v8"/>' },
-      { feat: "tarot",  tag: "西方占卜", name: "塔罗牌", desc: "三张或凯尔特十字牌阵，先写问题再抽牌，按牌位成文。",
-        icon: '<path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z"/><path d="M5 20h14"/>' },
-      { feat: "huangli",tag: "其他功能", name: "老黄历", desc: "宜忌、值神、冲煞与物候；内含「个人今日运势」与「双人择日」两个子功能。",
-        icon: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01"/>' },
-      /* 双人择日已并入老黄历作为子功能，不再单列入口 */
-    ];
-    function cardHTML(f) {
-      return '<button type="button" class="home-card" data-feature="' + f.feat + '">' +
-        '<span class="home-card-ic"><svg class="ic" viewBox="0 0 24 24">' + f.icon + '</svg></span>' +
-        '<span class="home-card-name">' + esc(f.name) + '</span>' +
-        '<span class="home-card-desc">' + esc(f.desc) + '</span>' +
-        '<span class="home-card-go" aria-hidden="true">→</span>' +
-        '</button>';
-    }
-    // 按 tag 分类分组：首次出现顺序即分类展示顺序，组内保留原卡片次序。
-    var groupNames = [];
-    FEATURES.forEach(function (f) { if (groupNames.indexOf(f.tag) < 0) groupNames.push(f.tag); });
-    var sections = groupNames.map(function (g) {
-      var items = FEATURES.filter(function (f) { return f.tag === g; });
-      return '<section class="home-group">' +
-        '<h2 class="home-group-h"><span class="home-group-bar"></span>' + esc(g) + '</h2>' +
-        '<div class="home-grid">' + items.map(cardHTML).join('') + '</div>' +
-        '</section>';
-    }).join('');
-    stageEl().innerHTML =
-      '<div class="home-page">' +
-        '<div class="home-hero">' +
-          '<span class="home-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12c-1.889-2.554-3.77-4-6-4a4 4 0 0 0 0 8c2.23 0 4.111-1.446 6-4 1.889-2.554 3.77-4 6-4a4 4 0 0 1 0 8c-2.23 0-4.111-1.446-6-4Z"/></svg></span>' +
-          '<h1>观象 · 知变 · 自省</h1>' +
-          '<p>以传统命理与象征体系为镜，照见当下、理解自己。选择一个入口开始，所有推演都可继续追问。</p>' +
-        '</div>' +
-        sections +
-        '<p class="home-footnote">所有解读仅供自我探索与文化娱乐，不构成现实决策建议。</p>' +
-      '</div>';
-    $$(".home-card", stageEl()).forEach(function (c) {
-      c.onclick = function () { go(c.dataset.feature); };
-    });
   }
 
   /* ================= 八字排盘 ================= */
@@ -2996,364 +2904,6 @@
   function renderZiweiMarriage() { renderMarriage("ziwei"); }
   function renderAstrologyMarriage() { renderMarriage("astro"); }
 
-  /* ================= 六爻 ================= */
-  function renderLiuyao() {
-    stageEl().innerHTML =
-      toolHero("六爻占卜", "一事一占：先确定本卦、动爻与变卦，再装入纳甲、六亲、六神、世应与旬空。AI 只基于已排定的卦盘解读。") +
-      '<div class="tool-card" id="ly-form-card"><div class="tool-form" id="ly-form">' +
-        '<div class="tf-group"><div class="tf-gt">提出一个具体的问题</div>' +
-          '<p class="p-note" style="margin:0 0 10px">一次只问一件事，并写明必要背景与时间范围；起卦后请专注这一卦。</p>' +
-          '<input class="ti" id="ly-q" placeholder="例如：未来三个月是否适合接受这份外地工作？" />' +
-          '<div class="p-suggest"><button data-q="这份工作机会是否值得接受？">工作机会</button>' +
-          '<button data-q="这次合作能否顺利推进？">合作推进</button>' +
-          '<button data-q="遗失的物品还能否找到？">遗失寻找</button></div></div>' +
-        '<div class="tf-group"><div class="tf-gt">起卦方式</div>' +
-          '<div class="p-seg" id="ly-method"><button class="on" data-v="coin">铜钱摇卦</button>' +
-          '<button data-v="time">时间起卦</button><button data-v="number">数字起卦</button>' +
-          '<button data-v="random">随机起卦</button><button data-v="manual">手动起卦</button></div>' +
-          '<div id="ly-inputs"></div></div>' +
-        '<button class="tool-submit" id="ly-cast">起卦</button><div class="p-err" id="ly-err"></div>' +
-      '</div></div>' +
-      '<div id="ly-result"></div>' +
-      aboutDetails("关于六爻", [
-        '<b>六层规则链</b>：起卦成爻 → 本卦/动爻/变卦 → 纳甲装干支 → 卦宫六亲世应 → 月建日辰旬空 → 取用神综合判断。',
-        '<b>用神</b>：问工作看官鬼、问财看妻财、问文书长辈看父母；判断须能回到具体爻位。',
-        '<b>起卦方式</b>：四种方式只决定六爻如何得到；卦成之后，装卦与解读规则完全一致。'
-      ], "六爻卦盘是传统规则生成的结构，AI 解读是有依据的参考而非确定预言；重大事项请以现实证据与专业意见为准。");
-    $$(".p-suggest button", stageEl()).forEach(function (b) { b.onclick = function () { pickQuestion(b.dataset.q, "#ly-q"); }; });
-    var manualYaos = [7, 7, 7, 7, 7, 7];  // 自下而上，7少阳 8少阴 9老阳动 6老阴动
-    function renderInputs() {
-      var m = segVal($("#ly-method")), box = $("#ly-inputs");
-      if (m === "time") {
-        var nw = new Date();
-        box.innerHTML = dateTimeHTML("lyt", { dateLabel: "起卦日期", timeLabel: "起卦时刻" });
-        dateTimeBind("lyt", { year: nw.getFullYear(), month: nw.getMonth() + 1, day: nw.getDate(),
-          hour: nw.getHours(), minute: nw.getMinutes() });
-      } else if (m === "number") {
-        box.innerHTML = '<div class="tf-grid" style="margin-top:12px">' +
-          '<div class="tf-field"><label>第一个数字（下卦）</label><input class="ti" id="ly-n1" type="number" value="23" /></div>' +
-          '<div class="tf-field"><label>第二个数字（上卦）</label><input class="ti" id="ly-n2" type="number" value="45" /></div></div>';
-      } else if (m === "manual") {
-        box.innerHTML = '<div class="mh-yaos" id="ly-editor" style="margin-top:12px"></div>';
-        drawManual();
-      } else {
-        box.innerHTML = '<p class="p-note">铜钱摇卦由程序按三枚铜钱的六种组合生成六次结果；所问之事与当下时刻共同参与，问题不是唯一决定因素。</p>';
-      }
-    }
-    function drawManual() {
-      var box = $("#ly-editor"); if (!box) return;
-      box.innerHTML = [6,5,4,3,2,1].map(function (i) {
-        var v = manualYaos[i - 1];
-        return '<div class="mh-yao-row"><span class="pos">' + (i === 1 ? "初爻" : i === 6 ? "上爻" : ["","二爻","三爻","四爻","五爻"][i-1]) + '</span>' +
-          '<select class="ti ly-yao-sel" data-i="' + i + '" style="width:auto">' +
-          [[7,"少阳 —"],[8,"少阴 - -"],[9,"老阳 ○ 动"],[6,"老阴 × 动"]].map(function (o) {
-            return '<option value="' + o[0] + '"' + (v === o[0] ? " selected" : "") + '>' + o[1] + '</option>';
-          }).join("") + '</select></div>';
-      }).join("");
-      $$(".ly-yao-sel", box).forEach(function (s) {
-        s.onchange = function () { manualYaos[+s.dataset.i - 1] = +s.value; };
-      });
-    }
-    renderInputs();
-    $$("#ly-method button").forEach(function (b) { b.onclick = function () { segSet($("#ly-method"), b.dataset.v); renderInputs(); }; });
-    function castQS() {
-      var m = segVal($("#ly-method")), q = "method=" + m;
-      if (m === "time") q += "&when=" + encodeURIComponent(dateTimeCollect("lyt").when);
-      if (m === "number") q += "&num1=" + ($("#ly-n1").value || 1) + "&num2=" + ($("#ly-n2").value || 1);
-      if (m === "manual") q += "&yaos=" + manualYaos.join(",");
-      return q;
-    }
-    $("#ly-cast").onclick = function () {
-      var question = $("#ly-q").value.trim();
-      if (!question) { toast("请先写下所问之事"); $("#ly-q").focus(); return; }
-      $("#ly-err").textContent = "";
-      var calcTicket = requestGate.begin("liuyao:calc", stageEl());
-      fetch("/api/liuyao/calc?" + castQS() + "&question=" + encodeURIComponent(question))
-        .then(function (r) { return r.json(); }).then(function (d) {
-          if (!requestGate.isCurrent(calcTicket)) return;
-          if (!d.ok) { $("#ly-err").textContent = d.error || "起卦失败"; return; }
-          var root = $("#ly-result");
-          archiveRound(root, question, root.dataset.rk);
-          root.innerHTML = renderLiuyaoResult(d);
-          // 身份 = 起卦时刻 + 六爻 deck；同一爻象不同月建日辰也属不同轮
-          var lyRk = "liuyao|" + (d.when || "") + "|" + d.deck;
-          root.dataset.rk = lyRk;
-          var lock = "deck=" + encodeURIComponent(d.deck) + "&when=" + encodeURIComponent(d.when || "");
-          // v126：卦象数据存进 Board 对象（真相源），DOM 只是投影。
-          putBoard("liuyao", lyRk, d, { lock: lock, deck: d.deck }, d.when);
-          $("#ly-ask").onclick = function () {
-            var q = $("#ly-q").value.trim();
-            if (!q) { toast("请先写下所问之事"); return; }
-            if (q !== question) { toast("问题已更改，请重新起卦"); return; }
-            if (requireLogin()) return;
-            streamAI("liuyao", lock + "&q=" + encodeURIComponent(q) + authParam(), q, root, root.dataset.rk);
-          };
-          root.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        }).catch(function (e) {
-          if (!requestGate.isCurrent(calcTicket)) return;
-          warn("六爻起卦请求失败", e);
-          $("#ly-err").textContent = "起卦失败：网络或服务异常，请重试";
-        });
-    };
-    applyGate("liuyao");
-  }
-  function renderLiuyaoResult(boardData) {
-    return liuyaoBoardView(boardData) +
-      '<div class="bz-ask"><div class="bz-ask-h">就这一卦提问<span>卦盘已锁定，追问与解读使用同一卦</span></div>' +
-        '<button class="tool-ai" id="ly-ask">AI 解卦</button></div>';
-  }
-  /* v126：六爻盘面投影（纯函数）——从 Board.data 重建盘面卡，归档/快照走它。 */
-  function liuyaoBoardView(boardData) {
-    function renderGua(gua) {
-      return '<div class="ly-gua' + (gua && boardData.bian_gua && gua.name === boardData.bian_gua.name ? ' bian' : '') + '">' +
-        '<div class="ly-gua-tag">' + (gua && boardData.bian_gua && gua.name === boardData.bian_gua.name ? '变卦' : '本卦') + '</div>' +
-        '<div class="ly-gua-nm">' + esc((gua || {}).name || "—") + '</div>' +
-        '<div class="ly-gua-sub">第' + esc((gua || {}).index || "—") + '卦 · 上' + esc((gua || {}).upper || "") + '下' + esc((gua || {}).lower || "") + '</div>' +
-        '<div class="ly-gua-sub">' + esc((gua || {}).gong || "") + '宫 · ' + esc((gua || {}).gong_wuxing || "") + '</div></div>';
-    }
-    var yaoRows = (boardData.yaos || []).slice().reverse().map(function (yao) {
-      var movingMark = yao.value === 9 ? ' <b>○</b>' : yao.value === 6 ? ' <b>×</b>' : '';
-      return '<div class="ly-yao' + (yao.moving ? ' moving' : '') + '">' +
-        '<span class="ly-pos">' + esc(yao.name) + '</span>' +
-        '<span class="ly-line ' + (yao.yang ? 'yang' : 'yin') + '">' +
-          (yao.yang ? '<i></i>' : '<i></i><i></i>') + '</span><span class="ly-mv">' + movingMark + '</span>' +
-        '<span>' + esc(yao.gan || "") + esc(yao.zhi || "") + '(' + esc(yao.wuxing || "") + ')</span>' +
-        '<span>' + esc(yao.liuqin || "") + '</span><span>' + esc(yao.liushen || "") + '</span>' +
-        '<span class="ly-sy">' + esc(yao.shiying || "") + '</span></div>';
-    }).join("");
-    var movingYaos = (boardData.yaos || []).filter(function (yao) { return yao.moving; });
-    var movingNote = movingYaos.length
-      ? '动爻 ' + movingYaos.length + ' 个（' + movingYaos.map(function (yao) { return yao.name; }).join('、') + '）'
-      : '六爻皆静（无动爻），传统称「静卦」，故无变卦——这是正常的起卦结果，不是缺漏';
-    var coinDetail = '';
-    if (boardData.method === 'coin' && boardData.deck) {
-      var names = ['初爻','二爻','三爻','四爻','五爻','上爻'];
-      var valueNames = { 6: '老阴×动', 7: '少阳', 8: '少阴', 9: '老阳○动' };
-      coinDetail = '<div class="ly-coins"><div class="ly-coins-h">铜钱六掷明细（自下而上）</div><div class="ly-coins-row">' +
-        names.map(function (name, index) {
-          var value = +String(boardData.deck)[index];
-          return '<span class="' + (value === 6 || value === 9 ? 'mv' : '') + '">' + name + ' ' + (valueNames[value] || value) + '</span>';
-        }).join('') + '</div><div class="ly-coins-note">三枚铜钱每掷求和：三阳=9老阳、二阳一阴=8少阴、一阳二阴=7少阳、三阴=6老阴；老阴老阳为动爻，其余为静爻。</div></div>';
-    }
-    return '<div class="p-result">' + resultTitle("六爻卦盘") +
-      '<div class="p-card"><div class="ly-gua-row">' + renderGua(boardData.ben_gua) + (boardData.bian_gua ? renderGua(boardData.bian_gua) : '') + '</div>' +
-        '<div class="ly-meta">月建 ' + esc(boardData.yuejian || "—") + '　日辰 ' + esc(boardData.richen || "—") + '　旬空 ' + esc(boardData.xunkong || "—") + '</div>' +
-        '<div class="ly-meta">' + esc(movingNote) + '</div>' + coinDetail +
-        '<div class="ly-yaos">' + yaoRows + '</div>' +
-      '</div></div>';
-  }
-  Portal.board.register("liuyao", liuyaoBoardView);
-
-  /* 奇门表单的「?」是真正的备注触发器：点击弹出说明，再点/点外部/ESC 关闭。
-     舞台会整体重绘，故用 document 事件委托，气泡全局单例。 */
-  var qmNoteEl = null, qmNoteFor = null;
-  function qmNoteClose() {
-    if (qmNoteEl) qmNoteEl.classList.add("hidden");
-    qmNoteFor = null;
-  }
-  function qmNoteOpen(el) {
-    if (qmNoteFor === el && qmNoteEl && !qmNoteEl.classList.contains("hidden")) { qmNoteClose(); return; }
-    if (!qmNoteEl) {
-      qmNoteEl = document.createElement("div");
-      qmNoteEl.className = "qm-note hidden";
-      qmNoteEl.setAttribute("role", "tooltip");
-      document.body.appendChild(qmNoteEl);
-    }
-    qmNoteFor = el;
-    qmNoteEl.textContent = el.getAttribute("data-note") || "";
-    qmNoteEl.classList.remove("hidden");
-    var r = el.getBoundingClientRect(), w = qmNoteEl.offsetWidth, h = qmNoteEl.offsetHeight;
-    qmNoteEl.style.left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8)) + "px";
-    var top = r.bottom + 8;
-    if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 8);
-    qmNoteEl.style.top = top + "px";
-  }
-  document.addEventListener("click", function (e) {
-    var h = e.target.closest && e.target.closest(".qm-help");
-    if (h) { e.preventDefault(); qmNoteOpen(h); return; }
-    if (qmNoteEl && !qmNoteEl.classList.contains("hidden")) qmNoteClose();
-  });
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") { qmNoteClose(); return; }
-    if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("qm-help")) {
-      e.preventDefault(); qmNoteOpen(e.target);
-    }
-  });
-  window.addEventListener("scroll", qmNoteClose, true);
-
-  /* ================= 奇门遁甲 ================= */
-  function renderQimen() {
-    stageEl().innerHTML =
-      toolHero("奇门遁甲", "时家奇门 · 转盘排宫：可选拆补法或置闰法定局，以起局时刻排定九宫、八门、九星、八神与三奇六仪；问题只决定阅读焦点，不改变局数星门。") +
-      '<div class="tool-card" id="qm-form-card"><div class="tool-form" id="qm-form">' +
-        '<div class="tf-group"><div class="tf-gt">提出一个具体的问题</div>' +
-          '<p class="p-note" style="margin:0 0 10px">写明事情进行到哪一步、有哪些选项、最担心什么；聚焦一件事更容易得到有用的解读。</p>' +
-          '<input class="ti" id="qm-q" placeholder="例如：两个工作机会之间，未来三个月应重点核对哪些风险？" />' +
-          '<div class="p-suggest"><button data-q="这次合作最大的推进阻力在哪里？">合作阻力</button>' +
-          '<button data-q="当前阶段该如何推进这段关系？">关系推进</button>' +
-          '<button data-q="近期出行需要注意什么？">出行决策</button></div></div>' +
-        '<div class="tf-group"><div class="tf-gt">排盘方式 <i class="qm-help" role="button" tabindex="0" data-note="拆补法以节气为君，交节即换；置闰法以符头为纲，按正授/超神/接气定局，在芒种、大雪处置闰。两种口径局数可能不同，解读会标明本局所用口径。">?</i></div>' +
-          '<div class="p-seg" id="qm-method"><button class="on" data-v="chaibu">拆补法</button><button data-v="zhirun">置闰法</button></div>' +
-          '<p class="p-note qm-method-note" id="qm-method-note">拆补法：交节即换节气，三元由最近符头判定；不置闰，局数可逐宫复算。</p></div>' +
-        '<div class="tf-group"><label class="p-switch qm-toggle"><input type="checkbox" id="qm-na-on" /><span>以年命代表求测人 <i class="qm-help" role="button" tabindex="0" data-note="可选。按出生年份取年命地支，标注求测人自身的参照宫；不参与起局定盘。">?</i></span></label>' +
-          '<div id="qm-na-fields" style="display:none"><select class="ti" id="qm-na">' +
-            (function () { var out = '', y = new Date().getFullYear(); for (var i = 0; i <= 70; i++) out += '<option value="' + (y - i) + '">' + (y - i) + ' 年生</option>'; return out; })() +
-          '</select><p class="p-note qm-opt-note">选填。不填则以日干代表求测人。</p></div></div>' +
-        '<div class="tf-group"><label class="p-switch qm-toggle"><input type="checkbox" id="qm-ys-on" /><span>指定用神 <i class="qm-help" role="button" tabindex="0" data-note="可选。选定后 AI 以此为解读主线；不参与起局定盘。未指定则按日干/时干取用。">?</i></span></label>' +
-          '<div id="qm-ys-fields" style="display:none"><select class="ti" id="qm-ys">' +
-            '<optgroup label="所测之人">' +
-              '<option value="父母长辈（本局年干）">父母长辈（本局年干）</option>' +
-              '<option value="兄弟同辈（本局月干）">兄弟同辈（本局月干）</option>' +
-              '<option value="子女晚辈（本局时干）">子女晚辈（本局时干）</option>' +
-              '<option value="丈夫（庚）">丈夫（庚）</option><option value="妻子（乙）">妻子（乙）</option>' +
-            '</optgroup><optgroup label="专项">' +
-              '<option value="事业（开门）">事业（开门）</option><option value="求财（生门、戊）">求财（生门、戊）</option>' +
-              '<option value="感情婚姻（六合、乙、庚）">感情婚姻（六合、乙、庚）</option>' +
-              '<option value="健康疾病（天芮、天心）">健康疾病（天芮、天心）</option>' +
-              '<option value="考试文书（景门、丁）">考试文书（景门、丁）</option>' +
-              '<option value="寻物失物（本局时干、六合、玄武）">寻物失物（本局时干、六合、玄武）</option>' +
-            '</optgroup><optgroup label="指定八门">' +
-              '休门 生门 伤门 杜门 景门 死门 惊门 开门'.split(" ").map(function (m) {
-                return '<option value="' + m + '">' + m + '</option>';
-              }).join("") +
-            '</optgroup><optgroup label="指定天干">' +
-              '甲乙丙丁戊己庚辛壬癸'.split("").map(function (g) { return '<option value="' + g + '">' + g + '</option>'; }).join("") +
-            '</optgroup></select><p class="p-note qm-opt-note">选填。用神只决定阅读焦点，不改变局数星门。</p></div></div>' +
-        '<div class="tf-group"><label class="p-switch qm-toggle"><input type="checkbox" id="qm-when-on" /><span>指定起局时间 <i class="qm-help" role="button" tabindex="0" data-note="可选。不指定则以当下时刻起局；复盘已发生的事可指定当时时刻，并在问题中说明。">?</i></span></label>' +
-          '<div id="qm-when-fields" style="display:none">' +
-            dateTimeHTML("qmt", { dateLabel: "起局日期", timeLabel: "起局时刻" }) +
-          '</div><p class="p-note qm-opt-note">选填。带明确问题来问通常取起念当下；复盘往事才指定当时时刻。</p></div>' +
-        '<button class="tool-submit" id="qm-start">立即起局</button><div class="p-err" id="qm-err"></div>' +
-      '</div></div>' +
-      '<div id="qm-result"></div>' +
-      aboutDetails("关于奇门遁甲", [
-        '<b>两种定局口径</b>：拆补法以节气为君，交节即换、不置闰；置闰法以符头为纲，按正授/超神/接气定局，在芒种、大雪处置闰。同刻两法局数可能不同，盘面会标明本局所用口径。',
-        '<b>先定盘</b>：四柱 → 节气与阴阳遁 → 符头三元定局 → 三奇六仪地盘 → 值符值使 → 天盘九星 → 八门 → 八神。',
-        '<b>九宫承载多层</b>：每宫同时看地盘干、天盘干、星、门、神，再叠加旬空、驿马、门迫、击刑、入墓等修正。',
-        '<b>读盘顺序</b>：先定日干（求测人）与时干（所问之事）落宫，可选用年命或指定用神聚焦；再看宫与宫的生克，最后才讨论应期与行动。'
-      ], "奇门为传统时空象征体系，盘面可逐宫复算；不同排盘流派不可直接比高低，解读不替代医疗、法律、财务或人身安全的专业判断。");
-    $$(".p-suggest button", stageEl()).forEach(function (b) { b.onclick = function () { pickQuestion(b.dataset.q, "#qm-q"); }; });
-    // 三个开关均为可选：关闭时不向后端传对应参数，由引擎用当下时刻 / 日干时干默认取用。
-    function toggleOnce(id, fieldId, bind) {
-      var t = $("#" + id), f = $("#" + fieldId);
-      if (!t || !f) return;
-      t.onchange = function () {
-        f.style.display = t.checked ? "" : "none";
-        if (t.checked && bind) bind();
-      };
-    }
-    var nw = new Date();
-    toggleOnce("qm-na-on", "qm-na-fields");
-    toggleOnce("qm-ys-on", "qm-ys-fields");
-    toggleOnce("qm-when-on", "qm-when-fields", function () {
-      if ($("#qmt-date") && !$("#qmt-date").value) {
-        dateTimeBind("qmt", { year: nw.getFullYear(), month: nw.getMonth() + 1,
-          day: nw.getDate(), hour: nw.getHours(), minute: nw.getMinutes() });
-      }
-    });
-    var METHOD_NOTE = {
-      chaibu: "拆补法：交节即换节气，三元由最近符头判定；不置闰，局数可逐宫复算。",
-      zhirun: "置闰法：以符头为纲，按正授/超神/接气定局，芒种与大雪处置闰；与拆补法局数可能不同。"
-    };
-    $$("#qm-method button").forEach(function (b) {
-      b.onclick = function () {
-        segSet($("#qm-method"), b.dataset.v);
-        $("#qm-method-note").textContent = METHOD_NOTE[b.dataset.v] || METHOD_NOTE.chaibu;
-      };
-    });
-    $("#qm-start").onclick = function () {
-      var question = $("#qm-q").value.trim();
-      if (!question) { toast("请先写下所问之事"); $("#qm-q").focus(); return; }
-      $("#qm-err").textContent = "";
-      var method = segVal($("#qm-method")) || "chaibu";
-      var yearNa = $("#qm-na-on").checked ? $("#qm-na").value : "";
-      var yongShen = $("#qm-ys-on").checked ? $("#qm-ys").value : "";
-      var qs = "method=" + method;
-      if (yearNa) qs += "&year_na=" + encodeURIComponent(yearNa);
-      if (yongShen) qs += "&yongshen=" + encodeURIComponent(yongShen);
-      var when = "";
-      if ($("#qm-when-on").checked) {
-        when = dateTimeCollect("qmt").when;
-        if (!when) { toast("请选择起局时间"); return; }
-        qs += "&when=" + encodeURIComponent(when);
-      }
-      var calcTicket = requestGate.begin("qimen:calc", stageEl());
-      fetch("/api/qimen/calc?" + qs + "&question=" + encodeURIComponent(question))
-        .then(function (r) { return r.json(); }).then(function (d) {
-          if (!requestGate.isCurrent(calcTicket)) return;
-          if (!d.ok) { $("#qm-err").textContent = d.error || "起局失败"; return; }
-          var root = $("#qm-result");
-          archiveRound(root, question, root.dataset.rk);
-          root.innerHTML = renderQimenResult(d);
-          // 轮次身份 = 起局时刻 + 定局口径 + 实际局数/状态 + 年命/用神；同问题重新起局会成新一轮
-          var qmRk = "qimen|" + d.when + "|" + method + "|" + d.ju_jieqi + d.ju + "|" + d.dingju_state +
-            "|" + yearNa + "|" + yongShen;
-          root.dataset.rk = qmRk;
-          // 起局时刻必须回传 calc 实际使用的 d.when：否则用户未勾选指定时间时，
-          // deduce 会按「此刻」另起一局，AI 解读的盘与屏幕上看到的盘可能不同。
-          var lock = "method=" + method +
-            (yearNa ? "&year_na=" + encodeURIComponent(yearNa) : "") +
-            (yongShen ? "&yongshen=" + encodeURIComponent(yongShen) : "") +
-            "&when=" + encodeURIComponent(d.when || "");
-          // v126：局盘数据存进 Board 对象（真相源），DOM 只是投影。
-          putBoard("qimen", qmRk, d, { lock: lock, method: method }, d.when);
-          $("#qm-ask").onclick = function () {
-            var q = $("#qm-q").value.trim();
-            if (!q) { toast("请先写下所问之事"); return; }
-            if (q !== question) { toast("问题已更改，请重新起局"); return; }
-            // 本轮 params 固定为发起时快照，不用此后改动的开关值。
-            if (requireLogin()) return;
-            streamAI("qimen", lock + "&q=" + encodeURIComponent(q) + authParam(), q, root, root.dataset.rk);
-          };
-          root.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        }).catch(function (e) {
-          if (!requestGate.isCurrent(calcTicket)) return;
-          warn("奇门起局请求失败", e);
-          $("#qm-err").textContent = "起局失败：网络或服务异常，请重试";
-        });
-    };
-    applyGate("qimen");
-  }
-  function renderQimenResult(boardData) {
-    return qmBoardView(boardData) +
-      '<div class="bz-ask"><div class="bz-ask-h">就这一局提问<span>局数星门已锁定，问题只决定阅读焦点</span></div>' +
-        '<button class="tool-ai" id="qm-ask">AI 解盘</button></div>';
-  }
-  /* v126：奇门盘面投影（纯函数）——从 Board.data 重建九宫盘，归档/快照走它。 */
-  function qmBoardView(boardData) {
-    // 洛书九宫展示顺序：4 9 2 / 3 5 7 / 8 1 6
-    var order = [4, 9, 2, 3, 5, 7, 8, 1, 6];
-    var byGong = {}; (boardData.palaces || []).forEach(function (palace) { byGong[palace.gong] = palace; });
-    var cells = order.map(function (gong) {
-      var palace = byGong[gong] || {};
-      return '<div class="qm-cell' + (palace.xunkong ? ' kong' : '') + '">' +
-        '<div class="qm-c-h"><b>' + esc(palace.name || "") + '</b><span>' + esc(palace.dir || "") + '</span></div>' +
-        '<div class="qm-c-main"><span class="qm-c-tg">' + esc(palace.tiangan || "—") + '</span><i>天</i>' +
-          '<span class="qm-c-dg">' + esc(palace.digan || "—") + '</span><i>地</i></div>' +
-        '<div class="qm-c-row"><b>' + esc(palace.star || "—") + '</b><span>' + esc(palace.door || "—") + '</span></div>' +
-        '<div class="qm-c-god">' + esc(palace.god || "—") + '</div>' +
-        (palace.note ? '<div class="qm-c-note">' + esc(palace.note) + '</div>' : '') + '</div>';
-    }).join("");
-    var fourPillars = boardData.sizhu || {};
-    return '<div class="p-result">' + resultTitle("奇门遁甲 · 九宫盘") +
-      '<div class="p-card"><div class="qm-head">' +
-        '<span>四柱 ' + esc([fourPillars.year, fourPillars.month, fourPillars.day, fourPillars.hour].join(" ")) + '</span>' +
-        '<span>' + esc(boardData.jieqi || "") + ' · ' + esc(boardData.yinyang || "") + esc(boardData.ju || "") + '局 · ' + esc(boardData.yuan || "") +
-          (boardData.method === 'zhirun' ? ' · 置闰法' + (boardData.dingju_state ? '（' + esc(boardData.dingju_state) + '）' : '') : ' · 拆补法') + '</span>' +
-        '<span>值符 ' + esc(boardData.zhi_fu || "") + ' · 值使 ' + esc(boardData.zhi_shi || "") + '</span></div>' +
-        (boardData.focus && (boardData.focus.year_na || boardData.focus.yongshen)
-          ? '<div class="qm-focus">' +
-            (boardData.focus.year_na ? '<span>年命 <b>' + esc(boardData.focus.year_na.ganzhi) + '</b> 寄' +
-              esc(boardData.focus.year_na.gong ? boardData.focus.year_na.gong + '宫' : '—') +
-              (boardData.focus.year_na.palace ? '（' + esc(boardData.focus.year_na.palace) + '）' : '') + '</span>' : '') +
-            (boardData.focus.yongshen ? '<span>用神 <b>' + esc(boardData.focus.yongshen.name) + '</b>' +
-              (boardData.focus.yongshen.gong ? ' 落' + esc(boardData.focus.yongshen.gong) + '宫（' + esc(boardData.focus.yongshen.palace) + '）' : '') + '</span>' : '') +
-            '</div>' : '') +
-        '<div class="qm-grid">' + cells + '</div>' +
-      '</div></div>';
-  }
-  Portal.board.register("qimen", qmBoardView);
-
   /* ---------------- 启动 ---------------- */
   // 盘面事实不再对用户展开：所有功能由引擎确定性运算保证正确，结果区只展示可读盘面。
   window.addEventListener("hashchange", function () {
@@ -3396,96 +2946,6 @@
     document.documentElement.dataset.theme = next;
     try { localStorage.setItem("zw-theme", next); } catch (e) { warn("保存主题偏好失败", e); }
   };
-
-  /* ================= 管理员（口令存内存，不落盘；只看用户名与运行日志，不看任何对话内容） ================= */
-  var adminKey = "", adminTab = "users";
-  function adminHeaders() { return { "x-admin-key": adminKey }; }
-  function openAdmin() {
-    var modal = $("#p-admin-modal"), box = $("#p-admin-content");
-    modal.classList.remove("hidden");
-    if (adminKey) { adminPanel(); return; }
-    box.innerHTML = '<div class="ad-login"><h3>管理员登录</h3>' +
-      '<p class="p-note pf-hint">管理入口仅用于账号管理与运行日志，不提供任何用户对话内容的查看。</p>' +
-      '<div class="tf-field"><label>管理员口令</label><input class="ti" type="password" id="admin-key-in" placeholder="输入管理员口令" /></div>' +
-      '<button class="tool-submit" type="button" id="admin-login-btn" style="width:100%;margin-top:12px">进入管理台</button></div>';
-    $("#admin-login-btn").onclick = function () {
-      var k = (($("#admin-key-in") || {}).value || "").trim();
-      if (!k) { toast("请输入管理员口令"); return; }
-      fetch("/api/admin/list", { headers: { "x-admin-key": k } })
-        .then(function (r) { if (!r.ok) throw new Error("口令不正确"); return r.json(); })
-        .then(function (d) {
-          if (!d.ok) throw new Error("口令不正确");
-          adminKey = k; adminPanel();
-        }).catch(function (e) { toast(e.message || "验证失败"); });
-    };
-    var ki = $("#admin-key-in");
-    if (ki) ki.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); $("#admin-login-btn").click(); } };
-  }
-  function adminPanel() {
-    var box = $("#p-admin-content");
-    box.innerHTML = '<div class="ad-head"><h3>管理台</h3>' +
-      '<div class="ad-tabs">' +
-        '<button class="ad-tab' + (adminTab === "users" ? " on" : "") + '" data-tab="users">用户管理</button>' +
-        '<button class="ad-tab' + (adminTab === "logs" ? " on" : "") + '" data-tab="logs">运行日志</button>' +
-      '</div><button class="ad-logout" id="admin-logout">退出</button></div>' +
-      '<div id="admin-pane"><p class="p-note">加载中…</p></div>';
-    $$(".ad-tab", box).forEach(function (b) {
-      b.onclick = function () { adminTab = b.dataset.tab; adminPanel(); };
-    });
-    $("#admin-logout").onclick = function () { adminKey = ""; openAdmin(); };
-    if (adminTab === "users") adminLoadUsers(); else adminLoadLogs();
-  }
-  function adminLoadUsers() {
-    var pane = $("#admin-pane");
-    fetch("/api/admin/list", { headers: adminHeaders() })
-      .then(function (r) { return r.json(); }).then(function (d) {
-        if (!d.ok) { pane.innerHTML = '<p class="p-note">加载失败</p>'; return; }
-        var rows = (d.users || []).map(function (u) {
-          return '<div class="ad-user"><div class="ad-user-info"><b>' + esc(u.name) + '</b>' +
-            '<span>注册于 ' + esc(u.created) + '</span></div>' +
-            '<button class="ad-del" data-name="' + esc(u.name) + '">删除</button></div>';
-        }).join("") || '<p class="p-note">暂无用户</p>';
-        pane.innerHTML = '<p class="p-note pf-hint">共 ' + (d.users || []).length + ' 位用户；仅显示用户名与注册时间，不含任何对话或出生信息。</p>' +
-          '<div class="ad-users">' + rows + '</div>';
-        $$(".ad-del", pane).forEach(function (b) {
-          b.onclick = function () {
-            if (!b.classList.contains("arm")) {
-              b.classList.add("arm"); b.textContent = "确认删除?";
-              setTimeout(function () { b.classList.remove("arm"); b.textContent = "删除"; }, 4000);
-              return;
-            }
-            fetch("/api/admin/delete", {
-              method: "POST",
-              headers: { "Content-Type": "application/json", "x-admin-key": adminKey },
-              body: JSON.stringify({ name: b.dataset.name })
-            }).then(function (r) { return r.json(); }).then(function (d) {
-              if (!d.ok) { toast(d.error || "删除失败"); return; }
-              adminLoadUsers(); toast("已删除用户");
-            }).catch(function () { toast("删除失败"); });
-          };
-        });
-      }).catch(function () { pane.innerHTML = '<p class="p-note">加载失败</p>'; });
-  }
-  function adminLoadLogs() {
-    var pane = $("#admin-pane");
-    fetch("/api/admin/logs?limit=200", { headers: adminHeaders() })
-      .then(function (r) { return r.json(); }).then(function (d) {
-        if (!d.ok) { pane.innerHTML = '<p class="p-note">加载失败</p>'; return; }
-        var rows = (d.items || []).map(function (x) {
-          var cls = x.status >= 500 ? "err" : (x.status >= 400 ? "warn" : "");
-          return '<div class="ad-log ' + cls + '"><span class="ad-log-ts">' + esc(x.ts) + '</span>' +
-            '<span class="ad-log-m">' + esc(x.method) + '</span>' +
-            '<span class="ad-log-p">' + esc(x.path) + '</span>' +
-            '<span class="ad-log-s">' + esc(x.status) + '</span>' +
-            '<span class="ad-log-t">' + x.ms + 'ms</span></div>';
-        }).join("") || '<p class="p-note">暂无日志</p>';
-        pane.innerHTML = '<p class="p-note pf-hint">仅记录访问方法与脱敏路径，已过滤问题、密码、出生信息等全部对话相关内容。</p>' +
-          '<div class="ad-logs">' + rows + '</div>';
-      }).catch(function () { pane.innerHTML = '<p class="p-note">加载失败</p>'; });
-  }
-  $("#p-admin-link").onclick = openAdmin;
-  $("#p-admin-x").onclick = function () { $("#p-admin-modal").classList.add("hidden"); };
-  $("#p-admin-modal").addEventListener("click", function (e) { if (e.target === this) this.classList.add("hidden"); });
 
   // 解读卡点卡头收起/展开（事件委托，切页后仍有效）：归档卡默认收起 → p-ai-open 展开；
   // 当前卡与追问子卡默认展开 → p-ai-folded 收起。两类卡同一交互规则。

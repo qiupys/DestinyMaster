@@ -611,8 +611,17 @@
   function segSet(seg, v) { $$("button", seg).forEach(function (b) { b.classList.toggle("on", b.dataset.v === v); }); }
 
   /* ================= 梅花易数 ================= */
+  // 八字日期部分查询串：日期方式带 calendar/year/...；八字方式带四柱干支
+  function baziQS(p) {
+    if (p.mode === "bazi")
+      return "pillar_year=" + encodeURIComponent(p.pillar_year) + "&pillar_month=" + encodeURIComponent(p.pillar_month) +
+        "&pillar_day=" + encodeURIComponent(p.pillar_day) + "&pillar_time=" + encodeURIComponent(p.pillar_time);
+    return "calendar=" + p.calendar + "&year=" + p.year + "&month=" + p.month + "&day=" + p.day +
+      "&hour=" + p.hour + "&minute=" + p.minute;
+  }
+
   Portal.forms = {
-    configure: configure,
+    configure: configure, baziQS: baziQS,
     CAL_ICON: CAL_ICON,
     segBind: segBind, segVal: segVal, segSet: segSet,
     birthFieldsHTML: birthFieldsHTML, birthFieldsBind: birthFieldsBind, birthCollect: birthCollect,

@@ -1,6 +1,6 @@
 # portal.js 拆分设计
 
-日期：2026-12-02。基线：提交 `026314a`（v148）。本文定义边界与实施顺序；P0/P1 的落地与实测修正见各阶段记录，P2 起仍是待实施设计。
+日期：2026-12-02。基线：提交 `026314a`（v148）。本文定义边界与实施顺序；各阶段下方保留原设计并记录落地后的实测修正。
 
 ## 1. 现状证据
 
@@ -268,6 +268,16 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 
 每个功能迁移后必须保留其页面首个渲染、对象写回、DOM 投影、追问、归档、刷新和退出场景。禁止把 `currentPersons` 等共享逻辑复制到功能文件。
 
+### P4A 实施设计（测试先行确认后）
+
+- base 扩展原 `hero/sec/term/toolHero/resultTitle/aboutDetails/steps` 七组无状态 UI 片段，`Portal.ui` 仍是唯一导出；forms 增加原 `baziQS`。入口仅为余留功能提供函数别名，不保留第二份实现。功能模块将别名绑定到 `Portal.ui/forms/reading/account/storage/api/stage/board` 的公开接口。
+- `home.js`、`features/liuyao.js`、`features/qimen.js` 登记 `Portal.features.<name> = {render}`。六爻/奇门的 renderer、Board projector、qmNote 状态及原委托事件一起迁出。首页卡片仍只赋同一个 feature hash；不把 navigate/go 放进页面模块。
+- `admin.js` 持有原 adminKey/adminTab、登录/列表/日志与现有 admin modal 事件；只公开 `Portal.admin.open`。口令不重写、不持久化，数据只 mock 验证。
+- 渐进路由：已注册页面用 `Portal.features[feat].render`，余留功能暂时走原映射。home 分支强制要求描述符，防止装了脚本未注册而静默空白。个人中心/紫微/黄历分支保持不变至 P4C，P4C 才删除最后一组旧映射。
+- 目录仍用 `MODULE_PATHS + HTML` 双集合同源，新增模块缺硬依赖立即抛错；首次 navigate 仍只在 portal.js 末尾。A 阶段只新增四个页面文件及必要共享片段，不把梅花/塔罗闭包提前抽出。
+- A 清单：P4A 静态与浏览器的 RED→GREEN，P1/P2/P3 契约不删，原 161 链路及 120 视觉一致后独立 commit/push。
+- 实测记录：入口由 3,551 行降到 3,011 行；共享 UI 与 `baziQS` 实现各一份，home/admin/liuyao/qimen 均按上述边界迁出，未提前触碰 P4B 的梅花/塔罗闭包或 P4C 的适配器。新增静态 3 项、页面 14 项，统一矩阵 API 133、对象/契约/请求隔离/高频/161 链路全过；120 个结构/样式指纹保持原基线。独立提交前只做记录与语法检查，真实 AI/RAG 全 mock，未部署。
+
 ### P5 收口
 
 - `portal.js` 只剩 L652–674 路由、L865–912 页面分发、L5341–5385 启动事件和入口编排。
@@ -306,4 +316,4 @@ P1 已实施（2026-12-03，v150）：`base.js` 提供唯一 `S` / requestGate /
 
 ## 10. 本批结论
 
-P0/P1/P2 已建立 bundle 读取、依赖图、启动单例、视觉基线，并依次抽出 base / stage / board 与 reading / snapshot / storage。四个本阶段 hook 保证解读层不反向调用账号、个人中心及会话保存实现，紫微快照通过具名功能适配器恢复原视图。功能视图、账号与表单仍未迁移，P3 只处理 api / forms / account，P4 才按真实耦合从低到高迁各页面；禁止把 P5 的入口收口混入这些批次。P3 已完成该边界：表单反注 Partner raw，账号只经具名页面回调访问个人中心/导航，profileRequest 身份捕获与单飞门闩保持原实现。P4 下一步先固定功能描述符、视图闭包与页面注册时序测试，再做机械迁移。
+P0/P1/P2/P3 已建立 bundle 读取、依赖图、启动单例、视觉基线，并依次抽出 base / stage / board、reading / snapshot / storage 与 api / forms / account。具名 hook 和功能适配器隔开共享生命周期与页面私有实现。P4A 再迁首页、管理员、六爻/奇门及必要的共享 UI/表单片段，路由只优先读 descriptor，尚未迁功能仍由原函数映射兜底。qimen 的备注委托、admin 的内存口令和 Board projector 随功能迁移，未新增全局状态源。本批完整矩阵及视觉通过；下一步 P4B 只迁梅花、塔罗、占星、八字及相应闭包，遵守同样的 RED→设计→实现→全验证→独立提交顺序，P4C 再收口余留 renderer 与适配器，不提前混入 P5。

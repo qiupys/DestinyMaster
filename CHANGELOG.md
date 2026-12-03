@@ -11,6 +11,14 @@
 
 ---
 
+## v153 (2026-12-03)
+- [refactor][P4A] 新增 `portal/home.js`、`portal/admin.js`、`portal/features/liuyao.js`、`portal/features/qimen.js`，首页/管理员/六爻/奇门连同原事件与 Board 投影迁为功能描述符；入口 3,551→3,011 行。base 收编七组无状态 UI 片段，forms 收编共享 `baziQS`，入口只保留余留页面的单例别名。
+- [refactor] 渐进路由优先调用已注册 renderer，余留功能保持临时旧映射；六爻/奇门在首屏前注册唯一 projector，奇门备注维持全局单例。管理员口令仍只在内存与请求头，不落浏览器存储；不改 DOM、Reading/Board、SSE、快照或样式协议。
+- [test] 测试先行固化 P4A 分组方案与 RED，再确认设计并机械迁移。新增 3 项源码边界、14 项页面/管理员/缺件契约并纳入统一矩阵；实测修正奇门测试选择器为已有 `#qm-method`，并将八字选项卡源码断言限定在 `renderBazi` 内，未改产品 DOM 或放宽覆盖。
+- [test] 完整矩阵：API 133（12 项既有安全跳过）、Markdown 9、门闩 14、视觉清单 9、P1/7、P2/12、P3/12、P4A/14、对象 45、契约 169、变异 4、请求隔离 8、高频 54、12 功能链路 161，全部通过。日志：`tests/p4a-matrix.log`。真实 AI/RAG 全 mock，未部署。
+- [test] 视觉 verify 123 PASS / 0 FAIL，120 个结构/计算样式指纹全部一致；PNG 哈希漂移 59 为既有环境提示，未刷新基线。日志：`tests/visual-verify-p4a.log`。
+- [docs] 本阶段独立 commit/push，保留 P3 `90e0c81` 回退点。拆分设计/测试方案、SOFTWARE_ENGINEERING、IMPLEMENTATION 同步模块职责与注册顺序；base/forms/新增页面/admin/入口 bump v153，其余模块与 CSS 不变。
+
 ## v152 (2026-12-03)
 - [refactor][P3] 抽出 `portal/api.js`（唯一 profileRequest / PROFILE_REQUEST_OWNER）、`portal/forms.js`（出生、地点、双人、日期时间与分段控件）和 `portal/account.js`（档案单飞加载、登录注册、门禁、用户 UI）。入口 4,401→3,551 行，功能视图与 profile 仍到 P4；原 API 参数、localStorage 登录态和 core/gate 单例不变。
 - [refactor] 双人表单的 Partner 改为注入 plain raw，由 account 唯一适配器构 Core.Person 并交给 reading，forms 不持 Reading/Person。账号经 rerenderCurrentPage/resetProfileView/closeNavigation 三个具名回调跨层，仍保留同账号改名不清会话、A→B 清缓存和个人中心原分支。

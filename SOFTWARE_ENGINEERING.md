@@ -25,7 +25,9 @@ server/
 web/
   index.html        单页入口（版本号在这里 bump）
   reading-core.js   AI 解读统一对象模型（纯数据、可 node 单测）：Person/Reading/ReadingSession + 功能注册表
-  portal.js         前端视图层：hash 路由、组件模板、盘面渲染、SSE 渲染；解读状态一律经对象模型
+  portal.js         前端装配入口：hash 路由、启动与 P4 余留功能视图；共享生命周期在 portal/ 对应模块
+  portal/          base/ui、表单、账号、解读、快照、舞台、Board 及已迁页面；classic script 固定顺序加载
+  portal/features/ 已迁功能页面与各自 Board 投影闭包；以 Portal.features 注册 renderer
   portal.css        设计系统 token + 原子组件层 + 功能样式
   request-gate.js   账号代次 + scope 最新请求 + owner 的异步落地门闩
   markdown.js      唯一 AI Markdown 显示边界：marked 解析 + DOM 白名单消毒
@@ -94,8 +96,9 @@ calc（确定性计算，出盘面/牌面/卦面）
 14. **Session 快照 Board 单仓位（v148）**：`storageVersion:2` 下 `boards` 只存 canonical Board 正文，`boardAliases` 存 rk→canonical key，Reading 只存 `boardKey`，`latestBoardKey` 指向同一仓库。禁止重新内嵌 Reading.board/latestBoard 或按别名复制盘面。孤儿 Board 序列化时必须补入仓库；`Reading.toJSON()` 无参数仍自包含以兼容独立调用；fromJSON 必须同时读旧内嵌格式和新引用格式。运行时 Board 冻结/共享、rk/data-rk、pageEpoch/profileToken 边界不变。
 15. **portal 拆分测试基线（v149）**：所有源码护栏必须经 `tests/api/portal_sources.py` 按固定顺序读取 portal bundle，禁止继续只读 `web/portal.js` 而漏检新模块。`tests/api/test_portal_bundle.py` 锁定脚本集合/顺序/版本、同步加载、生命周期函数唯一、12 个 Board projector 恰好一次及依赖方向；`tests/js/capture_portal_baseline.js` 以录制/重放 calc fixture 采集 12 功能 × 2 视口 × 5 状态的结构/样式指纹，截图与 fixture 留本地忽略目录，清单 `tests/frontend-baseline.json` 入库。截图 PNG 哈希只作提示，拆分回归以结构指纹为准。完整视觉比对是独立命令，矩阵内只跑清单 schema。
 16. **portal 三层单例（v150/P1）**：`portal/base.js` 唯一拥有 `S` / requestGate 与 DOM 小工具，`stage.js` 唯一拥有舞台与 OUT_CACHE，`board.js` 唯一拥有纯 Board registry / projector / putBoard；入口只可放单例别名，不得另建第二份。OUT_CACHE 对快照只暴露 `outputSnapshot` / `restoreOutput`，不得直接编制字典。拆包只扫描已迁移模块、校验页面引用、登记顺序和 `MODULE_DEPENDENCIES`，不为未来阶段造假模块。梅花/塔罗 projector 在 P1 仍保留原有嵌套闭包与迟注册时机；P4 连同视图闭包整体迁出后才提前注册。
-16. **portal 共享解读所有权（v151）**：`portal/reading.js` 是 sessOf、归档、去重、参与人、完整 SSE 与追问唯一实现；`portal/snapshot.js` 持有原 sessionStorage 快照格式与恢复流程；`portal/storage.js` 持有三个命盘缓存键（含紫微旧 ZW_STORE 的派生）。reading 访问账号、个人中心与保存快照只可走 `Portal.hooks.requireLogin/profileAuth/onReadingPersisted/saveStageSnap`；快照恢复紫微必须通过功能 `restoreSnapshot` 适配，不得反向引用 zwS/zwRender。不得改写 completed 完成门、noRefresh 条件、storageVersion:2、busyKeys 或重试语义。新增 P2 契约同时覆盖 EOF/显式失败、同轮重试、双人快照、三类缓存键与三模块缺件。
-17. **portal 表单与账号边界（v152）**：`portal/api.js` 持有唯一 profileRequest/PROFILE_REQUEST_OWNER；身份四要素是发起时 profileId、token、owner、ticket，过期响应不得写档案。`portal/forms.js` 统一出生/地点/双人/日期时间控件（含 segSet/CAL_ICON），双人 raw 由注入 onPartner 交回，禁止在 forms 建 Reading/Person。`portal/account.js` 持有登录/门禁/档案单飞，跨层只能走 rerenderCurrentPage/resetProfileView/closeNavigation，禁止直接持有 pfState/导航实现。P3 断言保留登录弹层 desktop/mobile、表单必填、双人同源、A→B 迟到与三模块缺件。
+17. **portal 共享解读所有权（v151）**：`portal/reading.js` 是 sessOf、归档、去重、参与人、完整 SSE 与追问唯一实现；`portal/snapshot.js` 持有原 sessionStorage 快照格式与恢复流程；`portal/storage.js` 持有三个命盘缓存键（含紫微旧 ZW_STORE 的派生）。reading 访问账号、个人中心与保存快照只可走 `Portal.hooks.requireLogin/profileAuth/onReadingPersisted/saveStageSnap`；快照恢复紫微必须通过功能 `restoreSnapshot` 适配，不得反向引用 zwS/zwRender。不得改写 completed 完成门、noRefresh 条件、storageVersion:2、busyKeys 或重试语义。新增 P2 契约同时覆盖 EOF/显式失败、同轮重试、双人快照、三类缓存键与三模块缺件。
+18. **portal 表单与账号边界（v152）**：`portal/api.js` 持有唯一 profileRequest/PROFILE_REQUEST_OWNER；身份四要素是发起时 profileId、token、owner、ticket，过期响应不得写档案。`portal/forms.js` 统一出生/地点/双人/日期时间控件（含 segSet/CAL_ICON），双人 raw 由注入 onPartner 交回，禁止在 forms 建 Reading/Person。`portal/account.js` 持有登录/门禁/档案单飞，跨层只能走 rerenderCurrentPage/resetProfileView/closeNavigation，禁止直接持有 pfState/导航实现。P3 断言保留登录弹层 desktop/mobile、表单必填、双人同源、A→B 迟到与三模块缺件。
+19. **portal 首批页面 registry（v153/P4A）**：`Portal.features` 是页面 renderer 唯一注册表；home/liuyao/qimen 的 renderer 在首屏前就绪，余留功能暂时保留旧映射，P4C 才统一收口。功能 Board projector 连同原视图闭包迁移，六爻/奇门顶层注册；不得把 qmNote 或管理员口令复制到入口/存储。base 的 `Portal.ui` 是七组共享 UI 片段唯一来源，forms 导出 `baziQS`，入口仅有单例别名。每批新增源码边界、真实页面与缺件 fail-closed 契约，并跑全矩阵及视觉 verify。
 ## 4. 开发与验证流程
 
 0. **首选一条命令跑全矩阵**：`node tests/js/run_matrix.js`（API 链路矩阵+护栏 → Markdown 消毒浏览器 → 请求代次单测 → 对象定点单测 → 对象契约矩阵 → 变异探针 → 请求与账号隔离浏览器回归 → 浏览器高频场景 → 浏览器链路矩阵；已有服务可设 `BASE_URL`）。任何改动都先让它全绿，再考虑手工 E2E。`test_runtime_assets.py` 会真实执行 Node 目标运限；不得用 mock 替代这份真实计算验证。

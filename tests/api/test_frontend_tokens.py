@@ -120,9 +120,12 @@ class TestFrontendTokens(unittest.TestCase):
     def test_bazi_options_card_between_analysis_and_ask(self):
         """v141：大运/流年/流月选项独立成卡，位于十神/神煞分析之后、提问卡之前，并并入单一宽度源。"""
         self.assertIn('class="p-card bz-options"', JS, "八字选项未独立成卡")
-        self.assertLess(JS.index("bzAnalysisHTML(d)"), JS.index('class="p-card bz-options"'),
+        renderer = re.search(r"function renderBazi\(\) \{[\s\S]*?\n  \}", JS)
+        self.assertIsNotNone(renderer, "找不到唯一的 renderBazi 定义")
+        bazi = renderer.group(0)
+        self.assertLess(bazi.index("bzAnalysisHTML(d)"), bazi.index('class="p-card bz-options"'),
                         "选项卡必须在神煞分析之后")
-        self.assertLess(JS.index('class="p-card bz-options"'), JS.index('class="bz-ask"'),
+        self.assertLess(bazi.index('class="p-card bz-options"'), bazi.index('class="bz-ask"'),
                         "选项卡必须在提问卡之前")
         block = _block(".bz-options")
         self.assertIn("var(--content-w)", block, "选项卡未并入单一宽度源")

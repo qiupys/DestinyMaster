@@ -21,6 +21,7 @@ var stages = [
   ["portal 模块化启动与舞台身份", process.execPath, ["tests/js/test_portal_boot.js"]],
   ["portal P2 解读/快照/缓存契约", process.execPath, ["tests/js/test_portal_p2.js"]],
   ["portal P3 表单API与账号契约", process.execPath, ["tests/js/test_portal_p3.js"]],
+  ["portal P4A 页面 registry 与管理员契约", process.execPath, ["tests/js/test_portal_p4a.js"]],
   ["对象模型定点单测", process.execPath, ["tests/js/test_reading_core.js"]],
   ["对象层契约矩阵", process.execPath, ["tests/js/test_contract_matrix.js"]],
   ["变异探针（历史 bug 注入）", process.execPath, ["tests/js/test_mutation_probes.js"]],
